@@ -47,10 +47,16 @@ class NalivyJsHostTest {
     }
 
     @Test
-    fun losslessOnlyRequestMissesAtOnceWhenNoHqLaneIsEnabled() {
+    fun losslessOnlyRequestNeverReturnsLossy() {
         val js = NalivyJsHost(MainJs.text(), host(engine = "Nuvola Lossy"))
-        // A Combine FLAC probe on a lossy-only engine must not touch the network.
-        assertNull(js.audioSource("{\"title\":\"Fine with you\",\"artist\":\"TheNewGessiko\",\"_nalivyLosslessOnly\":true}"))
+        // A Combine FLAC probe on a lossy-only engine may answer only with a FLAC stream
+        // (or nothing when offline); before the miss-helper fix it only ever returned null
+        // because the script threw ReferenceError.
+        val out = js.audioSource("{\"title\":\"Fine with you\",\"artist\":\"TheNewGessiko\",\"_nalivyLosslessOnly\":true}")
+        if (out != null) {
+            org.junit.Assert.assertTrue(out, out.contains("\"codec\":\"flac\""))
+            org.junit.Assert.assertTrue(out, !out.contains("\"codec\":\"aac\"") && !out.contains("\"codec\":\"mp3\""))
+        }
     }
 
     @Test

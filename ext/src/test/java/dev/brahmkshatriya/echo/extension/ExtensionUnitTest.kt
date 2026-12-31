@@ -525,7 +525,7 @@ class ExtensionUnitTest {
             val mode = combine.getSettingItems()
                 .filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingSwitch>()
                 .single { it.key == NalivyNeptuneCoreExtension.KEY_FIRST_AVAILABLE }
-            assertFalse(mode.defaultValue)
+            assertTrue(mode.defaultValue)
             assertEquals(initial, config.getBoolean(NalivyNeptuneCoreExtension.KEY_FIRST_AVAILABLE))
         }
     }

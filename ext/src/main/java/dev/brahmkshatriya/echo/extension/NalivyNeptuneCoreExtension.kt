@@ -118,6 +118,14 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 "neptune,netease-hq,deezer-hq,arcod-hq,tido-hq,jiosaavn,netease-lossy,deezer-lossy,youtube,tido-lossy"
         }
 
+        fun isSpotifyExtension(id: String?, name: String?): Boolean =
+            id.equals("spotify", true) || name.orEmpty().contains("spotify", true)
+
+        /** Spotify is the default metadata source; otherwise the first extension that is not the legacy Core. */
+        fun defaultMetadataExtension(exts: List<MusicExtension>): MusicExtension? =
+            exts.firstOrNull { isSpotifyExtension(it.id, it.name) }
+                ?: exts.firstOrNull { it.id != LEGACY_CORE_ID } ?: exts.firstOrNull()
+
         fun engineForEchoQuality(quality: String?): String = when (quality?.lowercase(Locale.ROOT)) {
             "highest" -> ENGINE_HQ
             "lowest" -> ENGINE_LOSSY
@@ -371,6 +379,9 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         val altNames = listOf(Localization.text("None"), CORE_AUDIO_NAME) + extNames
         val metaIds = listOf("none") + extIds
         val metaNames = listOf(Localization.text("None")) + extNames
+        // Metadata defaults to Spotify when it is installed, else the first other extension.
+        val spotifyIndex = extIds.indices.firstOrNull { isSpotifyExtension(extIds[it], extNames[it]) } ?: -1
+        val metaDefault = if (spotifyIndex >= 0) spotifyIndex + 1 else if (extIds.isNotEmpty()) 1 else 0
 
         val settingsList = mutableListOf<Setting>(
             SettingList(
@@ -379,13 +390,13 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 Localization.text("Extension to use for metadata (search, feed, album info, etc.)"),
                 metaNames,
                 metaIds,
-                if (extIds.isNotEmpty()) 1 else 0
+                metaDefault
             ),
             SettingSwitch(
                 Localization.text("Priority Mode"),
                 KEY_FIRST_AVAILABLE,
                 Localization.text("Search providers in priority order and stop at the first valid match. Disable to search all configured providers."),
-                false
+                true
             ),
             SettingSwitch(
                 Localization.text("Quality first: play FLAC from another provider"),
@@ -409,7 +420,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 "Aggiunge show podcast RSS (directory iTunes, top list Apple Podcasts) a Home, Ricerca e Libreria. Gli show seguiti restano in questa estensione.",
                 true
             ),
-            SettingSwitch("Podcast in cima a Home", "podcastTop", "Mostra gli scaffali podcast prima degli scaffali musicali in Home. Disattivo: dopo la musica.", false)
+            SettingSwitch("Podcast in cima a Home", "podcastTop", "Mostra gli scaffali podcast prima degli scaffali musicali in Home. Disattivo: dopo la musica.", true)
         )))
 
         settingsList.add(SettingCategory("Nalivy Core · audio", "nc_core_audio_group", listOf(
@@ -426,13 +437,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 false
             ),
             SettingSwitch("Cache canzoni", "cacheSongs", "Riutilizza l'indirizzo audio già trovato per una canzone per alcuni minuti.", true),
-            SettingSwitch("First Available", "firstAvailable", "Chiede una fonte di riserva solo se serve: nessuna ricerca parallela (i fallback Tido partono solo se la prima richiesta non trova nulla).", false),
-            SettingSwitch("Deezer · HQ e lossy", "enable_deezer", "Usa Deezer (manifest personali Eclipse) per audio HQ (FLAC) e lossy (MP3 320).", true),
-            SettingSwitch("Arcod · HQ FLAC", "enable_arcod", "Usa Arcod (arcod.xyz) per audio HQ (FLAC): prima qualità 27, poi 7.", true),
-            SettingSwitch("Tido · HQ e lossy", "enable_tido", "Usa Tido per audio HQ (FLAC) e lossy (AAC), con fallback Monochrome (catalogo Tidal) e NetEase/Meting.", true),
-            SettingSwitch("NetEase · HQ e lossy", "enable_netease", "Usa NetEase per FLAC (HQ) e AAC/MP3 (lossy).", true),
-            SettingSwitch("JioSaavn · lossy AAC/MP3", "enable_jiosaavn", "Usa JioSaavn per audio lossy AAC/MP3.", true),
-            SettingSwitch("YouTube Music · lossy AAC/Opus", "enable_ytm", "Usa YouTube Music per audio lossy AAC e OPUS.", true),
+            SettingSwitch("First Available", "firstAvailable", "Chiede una fonte di riserva solo se serve: nessuna ricerca parallela (i fallback Tido partono solo se la prima richiesta non trova nulla).", true),
+            // Sources are always all active: their toggles are hidden.
             SettingSwitch("Log debug", "debugLogs", "Scrive righe diagnostiche extra nel log.", false)
         )))
 
@@ -523,12 +529,12 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             if (!setValues.isNullOrEmpty()) {
                 exts.find { it.id in setValues }?.let { return it }
             }
-            return exts.firstOrNull { it.id != LEGACY_CORE_ID } ?: exts.firstOrNull()
+            return defaultMetadataExtension(exts)
         }
         exts.find { it.id == selectedValue || it.name == selectedValue }?.let { return it }
         val index = selectedValue.toIntOrNull()
         if (index != null && index in exts.indices) return exts[index]
-        return exts.firstOrNull { it.id != LEGACY_CORE_ID } ?: exts.firstOrNull()
+        return defaultMetadataExtension(exts)
     }
 
     private suspend fun getMetadataExtension(): MusicExtension =
@@ -781,7 +787,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         }
 
         val streamExts = getStreamExtensions()
-        val isFirstAvailable = settings.getBoolean(KEY_FIRST_AVAILABLE) == true
+        // Priority Mode is on by default: only an explicit "off" disables it.
+        val isFirstAvailable = settings.getBoolean(KEY_FIRST_AVAILABLE) != false
 
         trace("track=${metaTrack.id} priority=$isFirstAvailable configured=${streamExts.joinToString { it.id }}")
         val diagnostics = if (settings.getBoolean(KEY_DIAGNOSTICS) == true) mutableListOf<String>() else null
@@ -2334,7 +2341,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     }
 
     private fun podcastsEnabled(): Boolean = coreSettingBool("podcasts", true)
-    private fun podcastsAtTop(): Boolean = coreSettingBool("podcastTop", false)
+    private fun podcastsAtTop(): Boolean = coreSettingBool("podcastTop", true)
     private fun debugLogsEnabled(): Boolean = runCatching { settings.getBoolean("debugLogs") }.getOrNull() == true
 
     private fun echoQuality(): String? {
@@ -2355,9 +2362,11 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             "b63Profile" -> "default"
             "adaptiveSwitch" -> "true"
             "debugLogs" -> debugLogsEnabled().toString()
-            "cacheSongs", "enable_deezer", "enable_arcod", "enable_tido", "enable_netease", "enable_jiosaavn", "enable_ytm" ->
-                coreSettingBool(key, true).toString()
-            "firstAvailable" -> coreSettingBool("firstAvailable", false).toString()
+            // Every source stays active: the toggles are hidden and old "off" values are ignored.
+            "enable_deezer", "enable_arcod", "enable_tido", "enable_netease", "enable_jiosaavn", "enable_ytm" ->
+                "true"
+            "cacheSongs" -> coreSettingBool("cacheSongs", true).toString()
+            "firstAvailable" -> coreSettingBool("firstAvailable", true).toString()
             "podcasts" -> podcastsEnabled().toString()
             "podcastTop" -> podcastsAtTop().toString()
             "enable_ytv" -> "false"
