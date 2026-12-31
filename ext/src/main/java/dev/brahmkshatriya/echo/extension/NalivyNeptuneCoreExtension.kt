@@ -91,6 +91,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
 
     companion object {
         const val EXTENSION_ID = "nalivy_neptune_core"
+        // Separate Nalivy Core .eapk: audio and podcasts only, it cannot be the default metadata source.
+        const val LEGACY_CORE_ID = "nalivy_core"
         const val COMBINE_ID = EXTENSION_ID
         const val CORE_AUDIO_ID = "nalivy_neptune_core_audio"
         const val CORE_AUDIO_NAME = "Nalivy Neptune Core · audio"
@@ -521,12 +523,12 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             if (!setValues.isNullOrEmpty()) {
                 exts.find { it.id in setValues }?.let { return it }
             }
-            return exts.firstOrNull()
+            return exts.firstOrNull { it.id != LEGACY_CORE_ID } ?: exts.firstOrNull()
         }
         exts.find { it.id == selectedValue || it.name == selectedValue }?.let { return it }
         val index = selectedValue.toIntOrNull()
         if (index != null && index in exts.indices) return exts[index]
-        return exts.firstOrNull()
+        return exts.firstOrNull { it.id != LEGACY_CORE_ID } ?: exts.firstOrNull()
     }
 
     private suspend fun getMetadataExtension(): MusicExtension =
@@ -889,8 +891,37 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             tryProvider { Json.decodeFromString<Track>(encoded) }
         }
         streamable.extras[PROVIDER_STREAMS]?.let { encoded ->
-            val loaded = loadProviderSources(provider, Json.decodeFromString<List<Streamable>>(encoded), isDownload, matchTrack)
-            return preferLosslessMedia(matchTrack, provider, extensions, isDownload, loaded)
+            val streams = tryProvider { Json.decodeFromString<List<Streamable>>(encoded) }.orEmpty()
+            val primaryFailure = try {
+                val loaded = loadProviderSources(provider, streams, isDownload, matchTrack)
+                return preferLosslessMedia(matchTrack, provider, extensions, isDownload, loaded)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                count("priority provider failures")
+                trace("priority FALLBACK provider=${provider.id} category=${errorCategory(error)}")
+                error
+            }
+            // Priority Mode: the chosen provider matched but its audio failed. Use the next
+            // configured provider instead of failing playback (Classic Mode already offers every
+            // provider as a server). Each alternative is searched with the matched metadata.
+            if (matchTrack != null) {
+                for (extension in extensions.filterIndexed { i, _ -> i != index }) {
+                    val matched = tryProvider {
+                        findTrackInStreamExtension(metaTrack = matchTrack, streamExt = extension, isDownload = isDownload,
+                            deferred = true, budgetMs = DEFERRED_SEARCH_TIMEOUT_MS, discoveryMsOverride = DEFERRED_DISCOVERY_MS)
+                    } ?: continue
+                    val media = tryProvider {
+                        loadProviderSources(extension, matched.servers, isDownload, matchTrack)
+                    } ?: continue
+                    count("priority fallbacks")
+                    trace("priority FALLBACK_HIT provider=${extension.id}")
+                    return preferLosslessMedia(matchTrack, extension, extensions, isDownload, media)
+                }
+            }
+            // No alternative provider resolved a match: surface the original provider failure.
+            count("priority fallbacks exhausted")
+            throw primaryFailure
         }
         val nativeStream = enrichForProvider(unwrapStream(streamable), matchTrack)
         val primaryFailure = try {

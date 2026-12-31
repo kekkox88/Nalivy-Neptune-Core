@@ -713,11 +713,48 @@ class ExtensionUnitTest {
         assertEquals(listOf(320, 128), media.sources.map { (it as Streamable.Source.Http).quality })
         assertEquals(0, backup.searches)
         audio.mediaFailure = IllegalStateException("failed")
-        try {
-            combine.loadStreamableMedia(loaded.servers.first(), false)
-            fail("Expected provider failure")
-        } catch (error: IllegalStateException) { assertSame(audio.mediaFailure, error) }
+        // Priority Mode: preferred provider matched but its audio failed: the next configured
+        // provider is searched and played instead of failing playback.
+        val fallback = combine.loadStreamableMedia(loaded.servers.first(), false) as Streamable.Media.Server
+        assertEquals("https://test/${track().id}", (fallback.sources.single() as Streamable.Source.Http).request.url)
+        assertEquals(1, backup.searches)
+        audio.mediaFailure = null
+    }
+
+    @Test
+    fun legacyCoreIsNotTheDefaultMetadataExtension() = runTest {
+        val config = MockedSettings().apply { putString(NalivyNeptuneCoreExtension.KEY_STREAM_EXT, "audio") }
+        val legacy = Provider(listOf(track(id = "legacy"))).apply {
+            searchFeed = listOf(Shelf.Lists.Tracks("results", "Results", listOf(track()))).toFeed()
+        }
+        val metadata = Provider(listOf(track(id = "spotify-track")))
+        val audio = Provider(listOf(track(id = "audio-track")))
+        val combine = combine(config, NalivyNeptuneCoreExtension.LEGACY_CORE_ID to legacy, "spotify" to metadata, "audio" to audio)
+        val loaded = combine.loadTrack(track(), false)
+        assertEquals("audio-track", loaded.servers.single().id)
+        assertEquals(1, metadata.trackLoads)
+        assertEquals(0, legacy.trackLoads)
+    }
+
+    @Test
+    fun priorityFallsBackToNextProviderWhenPreferredMediaFails() = runTest {
+        val wanted = track("Evil Deeds", "Eminem").copy(duration = 161219L)
+        val audio = Provider(listOf(track(id = "preferred"))).apply {
+            mediaFailure = IllegalStateException("core audio failed")
+        }
+        val backup = Provider(listOf(track(id = "backup-track")))
+        val third = Provider(listOf(track(id = "third-track")))
+        val config = settings(true).apply {
+            putString("stream_extension_1", "backup")
+            putString("stream_extension_2", "third")
+        }
+        val combine = combine(config, "metadata" to Provider(), "audio" to audio, "backup" to backup, "third" to third)
+        val loaded = combine.loadTrack(wanted, false)
         assertEquals(0, backup.searches)
+        val media = combine.loadStreamableMedia(loaded.servers.first(), false) as Streamable.Media.Server
+        assertEquals("https://test/backup-track", (media.sources.single() as Streamable.Source.Http).request.url)
+        assertEquals(1, backup.searches)
+        assertEquals(0, third.searches)
     }
 
     @Test
