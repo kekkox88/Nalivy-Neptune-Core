@@ -13,7 +13,9 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.53';
+var NC_VERSION = '1.3.54';
+/* Light counters exposed by the status hook (diagnostics without debug logs). */
+var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0 };
 var NC_DEV_WRITE = function (message) {
   try {
     var on = myspoti.settings.get('debugLogs');
@@ -4848,8 +4850,8 @@ var NC_BRIDGES = (function () {
     var engine = NC_ENGINES.current();
     var ahead = track.ahead === true;
     NC_DIAG.clear();
-    // A caller (Nalivy Combine quality probe) can ask for FLAC only: no lossy reserve, no
-    // lossy rescue, full budget on the HQ lanes. Other callers keep the normal lane race.
+    NC_COUNTERS.audio++;
+    // A caller (Nalivy Combine quality probe) can ask for FLAC only: no lossy rescue.
     var losslessOnly = track._nalivyLosslessOnly === true;
 
     // Smart Queue (Gastone): ahead calls are the pre-fetch of the next queue songs.
@@ -4863,6 +4865,7 @@ var NC_BRIDGES = (function () {
     var cached = track._nalivyRefresh === true ? null : NC_CACHE.get(track, engine.key);
     if (cached && losslessOnly && String(cached.codec || '') !== 'flac') cached = null;
     if (cached) {
+      NC_COUNTERS.cacheHit++;
       NC_DEV_WRITE('[NC-CACHE] hit engine=' + engine.key + ' ahead=' + ahead + ' left_ms=' + cached.expiresInMs);
       NC_DEV_WRITE('[NC-DIAG] engine=' + engine.key + ' ahead=' + ahead + ' result=cache');
       return cached;
@@ -5134,7 +5137,7 @@ var NC_BRIDGES = (function () {
         }
       }
     } catch (ignored) {}
-    return { live: true, detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV' };
+    return { live: true, detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV', counters: { audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss } };
   });
 
   /* ── NC_EVENTS · Smart Queue snapshots and settings changes ──────────────────────── */
