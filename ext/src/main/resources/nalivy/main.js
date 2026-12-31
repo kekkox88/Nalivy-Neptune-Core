@@ -13,7 +13,7 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.54';
+var NC_VERSION = '1.3.55';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
 var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0 };
 var NC_DEV_WRITE = function (message) {
@@ -4983,6 +4983,7 @@ var NC_BRIDGES = (function () {
       var answer = toAudioAnswer(media, lane);
       laneTimes.push(lane + ':' + (Date.now() - laneStart));
       if (!answer) {
+        NC_COUNTERS.miss++;
         NC_DIAG.lane(lane, false, Date.now() - laneStart, '');
         // Only a lane that really used its full cap is marked down; a fast miss (catalogue
         // miss, artist not in the catalog) or a slice cut by the HQ window or by a reserve
