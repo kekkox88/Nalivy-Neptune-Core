@@ -13,9 +13,9 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.55';
+var NC_VERSION = '1.3.56';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
-var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0 };
+var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0 };
 var NC_DEV_WRITE = function (message) {
   try {
     var on = myspoti.settings.get('debugLogs');
@@ -3204,11 +3204,15 @@ var NC_BRIDGES = (function () {
       return arr.length ? arr[0] : '';
     }
     if (raw && typeof raw === 'object') return raw.name || '';
-    return clean(raw).split(/\s*(?:,|&|;|feat\.?|ft\.?|featuring)\s*/i)[0] || '';
+    return clean(raw).split(/\s*(?:,|&|;|\/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)\s*|\s+x\s+/i)[0] || '';
   }
   function tidyTitle(v) {
     return clean(v)
       .replace(/\s*[\[(]\s*(?:feat\.?|ft\.?|featuring|with)\s[^)\]]*[\])]/gi, '')
+      // Unbracketed credit in the title ("Song feat. X", "Song ft. X"). "with" stays bracketed
+      // only: "Stay With Me" must not lose its title.
+      .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/gi, '')
+      .replace(/\s*,\s*(?:feat\.?|ft\.?|featuring)\s+.*$/gi, '')
       .replace(/\s+-\s+(?:remaster(?:ed)?|radio edit|single version|album version|explicit|clean)\b.*$/gi, '')
       .replace(/\s+/g, ' ').replace(/^\s+|\s+$/g, '');
   }
@@ -4768,6 +4772,11 @@ var NC_BRIDGES = (function () {
     if (lane === 'youtube') return settingOn('enable_ytm', true) || settingOn('enable_ytv', true);
     return false;
   }
+  // One lane call guarded: a throwing bridge is counted as a host error, never a crash.
+  function callLane(lane, track, till, forDownload, engine) {
+    try { return runLane(lane, track, till, forDownload, engine); }
+    catch (e) { NC_COUNTERS.hostError++; NC_DEV_WRITE('[NC-HOST] lane=' + lane + ' error=' + String(e).slice(0, 80)); return null; }
+  }
   function runLane(lane, track, till, forDownload, engine) {
     if (till - Date.now() < 400) return null;
     if (lane === 'neptune') return settingOn('enable_neptune', true) ? NC_BRIDGES.neptune(track, till) : null;
@@ -4851,8 +4860,6 @@ var NC_BRIDGES = (function () {
     var ahead = track.ahead === true;
     NC_DIAG.clear();
     NC_COUNTERS.audio++;
-    // A caller (Nalivy Combine quality probe) can ask for FLAC only: no lossy rescue.
-    var losslessOnly = track._nalivyLosslessOnly === true;
 
     // Smart Queue (Gastone): ahead calls are the pre-fetch of the next queue songs.
     // When Smart Queue is off, the next song is only resolved when it really plays.
@@ -4863,7 +4870,6 @@ var NC_BRIDGES = (function () {
 
     // A refresh (the player refused the previous address) must never get the same URL.
     var cached = track._nalivyRefresh === true ? null : NC_CACHE.get(track, engine.key);
-    if (cached && losslessOnly && String(cached.codec || '') !== 'flac') cached = null;
     if (cached) {
       NC_COUNTERS.cacheHit++;
       NC_DEV_WRITE('[NC-CACHE] hit engine=' + engine.key + ' ahead=' + ahead + ' left_ms=' + cached.expiresInMs);
@@ -4936,7 +4942,7 @@ var NC_BRIDGES = (function () {
     var lanesTried = 0;
     var laneTimes = [];
     for (var i = 0; i < order.length; i++) {
-      if (deadline - Date.now() < 800) break;
+      if (deadline - Date.now() < 800) { NC_COUNTERS.budgetOut++; break; }
       var lane = order[i];
       var hqLane = NC_ENGINES.isHqLane(lane);
       lanesTried++;
@@ -4973,9 +4979,9 @@ var NC_BRIDGES = (function () {
       }
       var slice = till - Date.now();
       // No time left in the window: skip the lane without marking it as failed.
-      if (slice < 800) { if (!hqLane) skippedLossy.push(lane); laneTimes.push(lane + ':skip'); continue; }
+      if (slice < 800) { if (!hqLane) skippedLossy.push(lane); NC_COUNTERS.budgetOut++; laneTimes.push(lane + ':skip'); continue; }
       var laneStart = Date.now();
-      var media = runLane(lane, track, till, false, engine);
+      var media = callLane(lane, track, till, false, engine);
       if (media && !laneCodecOk(lane, media)) {
         NC_DEV_WRITE('[NC-CODEC] engine=' + engine.key + ' lane=' + lane + ' rejected codec=' + (codecOf(media) || '?'));
         media = null;
@@ -4984,6 +4990,7 @@ var NC_BRIDGES = (function () {
       laneTimes.push(lane + ':' + (Date.now() - laneStart));
       if (!answer) {
         NC_COUNTERS.miss++;
+        NC_COUNTERS.laneMiss++;
         NC_DIAG.lane(lane, false, Date.now() - laneStart, '');
         // Only a lane that really used its full cap is marked down; a fast miss (catalogue
         // miss, artist not in the catalog) or a slice cut by the HQ window or by a reserve
@@ -5002,7 +5009,9 @@ var NC_BRIDGES = (function () {
       if (recentKey) NC_RECENT.put(recentKey, answer, Date.now());
       // Quality first: a lossy win tries the HQ lanes once more with the remaining budget
       // and upgrades to FLAC if one answers. Mirrors Nalivy Combine "Quality first".
-      if (!hqLane && settingOn('qualityFirst', true) && deadline - Date.now() >= 4000) {
+      // Caller hint (Combine): the host runs its own quality-first pass, so the second
+      // HQ probe inside Core would repeat the same work. nc_quality_first=false skips it.
+      if (!hqLane && track.nc_quality_first !== false && settingOn('qualityFirst', true) && deadline - Date.now() >= 4000) {
         var upgraded = null, upgradedLane = '';
         var probeEnd = Math.min(deadline, Date.now() + 7000);
         var hqCandidates = ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'tido-hq'];
@@ -5014,7 +5023,7 @@ var NC_BRIDGES = (function () {
           var qtill = Math.min(probeEnd, Math.min(deadline, Date.now() + qcap));
           if (qtill - Date.now() < 1500) continue;
           var qstart = Date.now();
-          var qmedia = runLane(qlane, track, qtill, false, engine);
+          var qmedia = callLane(qlane, track, qtill, false, engine);
           if (qmedia && !laneCodecOk(qlane, qmedia)) qmedia = null;
           var qans = toAudioAnswer(qmedia, qlane);
           laneTimes.push(qlane + ':' + (Date.now() - qstart) + ':qf');
@@ -5025,6 +5034,7 @@ var NC_BRIDGES = (function () {
           upgraded = qans; upgradedLane = qlane; break;
         }
         if (upgraded) {
+          NC_COUNTERS.qualityUpgrade++;
           NC_CACHE.put(track, engine.key, upgraded);
           if (recentKey) NC_RECENT.put(recentKey, upgraded, Date.now());
           NC_LOG_ALWAYS('[NC-LANES] ' + engine.key + ' result=ok ahead=' + ahead + ' winner=' + upgradedLane + ' upgrade=quality-first order=' + order.join(',') + ' times=' + laneTimes.join(','));
@@ -5053,7 +5063,7 @@ var NC_BRIDGES = (function () {
         var rtill = Math.min(deadline, Date.now() + Math.min(Math.max(rcap, rneed), rleft));
         if (rtill - Date.now() < 800) continue;
         var rstart = Date.now();
-        var rmedia = runLane(rl, track, rtill, false, engine);
+        var rmedia = callLane(rl, track, rtill, false, engine);
         if (rmedia && !laneCodecOk(rl, rmedia)) rmedia = null;
         var ranswer = toAudioAnswer(rmedia, rl);
         laneTimes.push(rl + ':' + (Date.now() - rstart));
@@ -5062,6 +5072,7 @@ var NC_BRIDGES = (function () {
           NC_ADAPT.observe(rl, Date.now() - rstart, false);
           continue;
         }
+        NC_COUNTERS.rescue++;
         NC_ADAPT.observe(rl, Date.now() - rstart, true);
         NC_LANE_RANK.found(rl, Date.now() - start);
         NC_DIAG.lane(rl, true, Date.now() - rstart, (rmedia && rmedia.provider) || '');
@@ -5138,7 +5149,7 @@ var NC_BRIDGES = (function () {
         }
       }
     } catch (ignored) {}
-    return { live: true, detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV', counters: { audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss } };
+    return { live: true, detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV', counters: { audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss, laneMiss: NC_COUNTERS.laneMiss, hostError: NC_COUNTERS.hostError, budgetOut: NC_COUNTERS.budgetOut, rescue: NC_COUNTERS.rescue, qualityUpgrade: NC_COUNTERS.qualityUpgrade } };
   });
 
   /* ── NC_EVENTS · Smart Queue snapshots and settings changes ──────────────────────── */
