@@ -5034,7 +5034,7 @@ var NC_BRIDGES = (function () {
     if (!engine.saveData) {
       var raceLanes = order.filter(function (l) {
         return l === 'deezer-hq' || l === 'deezer-lossy' || l === 'arcod-hq' || l === 'tido-hq' || l === 'tido-lossy';
-      });
+      }).filter(function (l) { return laneEnabled(l); });
       if (raceLanes.length >= 2) NC_BRIDGES.parallelSearch(raceLanes, track, windowEnd);
     }
     var lanesTried = 0;
