@@ -2,7 +2,12 @@ name: Nalivy Neptune Core Build
 
 on:
   push:
+    tags: ['v*']
   workflow_dispatch:
+
+concurrency:
+  group: neptune-release
+  cancel-in-progress: false
 
 permissions:
   contents: write
