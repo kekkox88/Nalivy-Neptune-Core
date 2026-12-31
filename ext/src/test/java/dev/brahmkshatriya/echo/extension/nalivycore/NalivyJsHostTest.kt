@@ -54,6 +54,53 @@ class NalivyJsHostTest {
     }
 
     @Test
+    fun neteaseLaneInsideAudioHookSeesMissHelpersAndDoesNotThrow() {
+        // Regression: missActive/missMark were declared inside NC_BRIDGES but neteaseResolve
+        // calls them from the outer hooks scope. Rhino threw ReferenceError and audio-source
+        // answered null for every track (Echo: "no audio found for this song").
+        val cx = org.mozilla.javascript.Context.enter()
+        try {
+            cx.setOptimizationLevel(-1)
+            cx.setLanguageVersion(org.mozilla.javascript.Context.VERSION_ES6)
+            val scope = cx.initStandardObjects()
+            val prelude = """
+                var __hooks = {};
+                function __offline() { return { status: 0, ok: false, headers: {}, body: '', error: 'offline' }; }
+                var myspoti = {
+                  settings: { get: function (k) {
+                    if (k === 'engine') return 'Nuvola Adaptive';
+                    if (k === 'enable_netease') return 'true';
+                    return 'false';
+                  } },
+                  storage: { get: function () { return undefined; }, set: function () {}, remove: function () {} },
+                  util: { sha1: function () { return 'sha1'; }, sha256: function () { return 'sha256'; }, sleep: function () {} },
+                  network: { metered: false },
+                  locale: 'it-IT', debug: false,
+                  log: function () {}, on: function () {},
+                  provide: function (name, fn) { __hooks[name] = fn; },
+                  http: {
+                    request: function () { return __offline(); },
+                    get: function () { return __offline(); },
+                    post: function () { return __offline(); },
+                    all: function () { return []; }
+                  }
+                };
+            """.trimIndent()
+            cx.evaluateString(scope, prelude, "prelude.js", 1, null)
+            cx.evaluateString(scope, MainJs.text(), "nalivy-core/main.js", 1, null)
+            val deadline = System.currentTimeMillis() + 3000
+            val payload = "{\"title\":\"Another\",\"artist\":\"Place Bastille\",\"ahead\":false,\"quality\":\"cd\"," +
+                "\"_nalivyAudioBudgetMs\":3000,\"_nalivyAudioDeadline\":$deadline,\"_nalivyPlaybackFirst\":true}"
+            val result = cx.evaluateString(scope,
+                "(function () { try { return String(__hooks['audio-source'](JSON.parse('$payload'))); } catch (e) { return 'THREW ' + e; } })()",
+                "call.js", 1, null).toString()
+            org.junit.Assert.assertFalse(result, result.startsWith("THREW"))
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
+    }
+
+    @Test
     fun loadsWithMeteredNetwork() {
         val js = NalivyJsHost(MainJs.text(), host(metered = true))
         assertNull(js.audioSource("{\"title\":\"\"}"))

@@ -3042,6 +3042,33 @@ var NC_YTM = (function () {
  *    GPL-3.0. Derived from the Nalivy Tido bridge logic and the reference addon
  *    Tido-Bridge-Revera 1.3.1.
  * ─────────────────────────────────────────────────────────────────────────────────── */
+// 60 s miss maps (deezer_miss_v1, tido_miss_v1, netease_miss_v1): expired keys are pruned
+// and the newest NC_MISS_MAX keys are kept, so the shared 512 KB storage never fills up.
+// Shared by NC_BRIDGES (Deezer, Tido) and the NetEase lane of NC_HOOKS. Kept in this
+// outer scope: neteaseResolve runs outside NC_BRIDGES and could not see inner helpers.
+var NC_MISS_MAX = 64;
+function missActive(key, id) {
+  try {
+    var m = myspoti.storage.get(key) || {};
+    return Number(m[id]) > Date.now();
+  } catch (ignored) { return false; }
+}
+function missMark(key, id) {
+  try {
+    var now = Date.now(), m = myspoti.storage.get(key) || {}, out = {}, ids = [];
+    Object.keys(m).forEach(function (k) {
+      if (Number(m[k]) > now) { out[k] = Number(m[k]); ids.push(k); }
+    });
+    var had = Object.prototype.hasOwnProperty.call(out, id);
+    out[id] = now + 60000;
+    if (!had) ids.push(id);
+    if (ids.length > NC_MISS_MAX) {
+      ids.sort(function (a, b) { return out[a] - out[b]; });
+      while (ids.length > NC_MISS_MAX) delete out[ids.shift()];
+    }
+    myspoti.storage.set(key, out);
+  } catch (ignored) {}
+}
 var NC_BRIDGES = (function () {
   'use strict';
   var TIDO_HQ = { base: 'https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', bases: ['https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', 'https://tido.tido.tido.rickyaddons.dpdns.org/5d40e883b0714686b8b84956027284f2'], provider: 'Tido', tiers: ['HIRES', 'LOSSLESS'], lossy: false };
@@ -3090,31 +3117,6 @@ var NC_BRIDGES = (function () {
     try { return Number(myspoti.storage.get('nc_gd_hold_v1') || 0) > Date.now(); } catch (ignored) { return false; }
   }
   function coolDown(key, ms) { loadCool(); cool[key] = Date.now() + (ms || 60000); saveCool(); }
-  // 60 s miss maps (deezer_miss_v1, tido_miss_v1, netease_miss_v1): expired keys are pruned
-  // and the newest NC_MISS_MAX keys are kept, so the shared 512 KB storage never fills up.
-  var NC_MISS_MAX = 64;
-  function missActive(key, id) {
-    try {
-      var m = myspoti.storage.get(key) || {};
-      return Number(m[id]) > Date.now();
-    } catch (ignored) { return false; }
-  }
-  function missMark(key, id) {
-    try {
-      var now = Date.now(), m = myspoti.storage.get(key) || {}, out = {}, ids = [];
-      Object.keys(m).forEach(function (k) {
-        if (Number(m[k]) > now) { out[k] = Number(m[k]); ids.push(k); }
-      });
-      var had = Object.prototype.hasOwnProperty.call(out, id);
-      out[id] = now + 60000;
-      if (!had) ids.push(id);
-      if (ids.length > NC_MISS_MAX) {
-        ids.sort(function (a, b) { return out[a] - out[b]; });
-        while (ids.length > NC_MISS_MAX) delete out[ids.shift()];
-      }
-      myspoti.storage.set(key, out);
-    } catch (ignored) {}
-  }
   function coolAfter(status, response, fallbackMs) {
     if (status === 429) {
       var after = neteaseRetryAfter(response);
