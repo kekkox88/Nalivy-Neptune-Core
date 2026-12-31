@@ -13,9 +13,11 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.56';
+var NC_VERSION = '1.3.57';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
 var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0 };
+// Start time of the current audio-source call: a prefetched lane search is valid only in that call.
+var NC_CALL_START = 0;
 var NC_DEV_WRITE = function (message) {
   try {
     var on = myspoti.settings.get('debugLogs');
@@ -3163,7 +3165,18 @@ var NC_BRIDGES = (function () {
       });
     } catch (e) { return null; }
   }
+  // Short-lived per-call answers from the parallel pre-search batch (http.all), keyed by URL.
+  // httpJson takes one once; a stale entry is ignored.
+  var lanePrefetch = {};
+  function prefetchTake(url) {
+    var e = lanePrefetch[url];
+    if (!e) return undefined;
+    delete lanePrefetch[url];
+    return e.at >= NC_CALL_START && Date.now() - e.at <= 15000 ? e.res : undefined;
+  }
   function httpJson(url, deadline, headers, maxMs) {
+    var early = prefetchTake(url);
+    if (early !== undefined) return early;
     var r = request(url, deadline, Object.assign({ 'Accept': 'application/json' }, headers || {}), maxMs || 5000);
     if (!r || !r.ok) { return { data: null, status: r ? r.status : 0, headers: r ? r.headers : null }; }
     try { return { data: r.json(), status: r.status, headers: r.headers }; }
@@ -3334,13 +3347,85 @@ var NC_BRIDGES = (function () {
     return out;
   }
 
+  // First catalogue search URL of an HTTP lane, used by the parallel pre-search race.
+  // Empty when the lane has no direct search or its host is cooling down.
+  function firstSearchUrl(lane, track) {
+    try {
+      var q = queryOf(track);
+      if (lane === 'deezer-hq' || lane === 'deezer-lossy') {
+        var dcfg = lane === 'deezer-hq' ? DEEZER_HQ : DEEZER_LOSSY;
+        var dbases = (dcfg.bases && dcfg.bases.length) ? dcfg.bases : DEEZER_BASES;
+        for (var di = 0; di < dbases.length; di++) {
+          if (cooled('deezer:' + dbases[di])) continue;
+          return dbases[di] + '/search?' + query({ q: q || clean(track.isrc) });
+        }
+        return '';
+      }
+      if (lane === 'arcod-hq') {
+        if (cooled('arcod')) return '';
+        var aq = clean(q || queryTight(track));
+        return aq ? 'https://arcod.xyz/api/search?' + query({ q: aq, limit: 20 }) : '';
+      }
+      if (lane === 'tido-hq' || lane === 'tido-lossy') {
+        var tcfg = lane === 'tido-hq' ? TIDO_HQ : TIDO_LOSSY;
+        var tbases = (tcfg.bases && tcfg.bases.length) ? tcfg.bases : [tcfg.base];
+        for (var ti = 0; ti < tbases.length; ti++) {
+          if (cooled('tido:' + tbases[ti])) continue;
+          return tbases[ti] + '/search?' + query({
+            q: q || clean(track.isrc), quality: tcfg.tiers[0], exactQuality: 'false',
+            videosEnabled: 'false', hideExplicit: 'false'
+          });
+        }
+        return '';
+      }
+    } catch (ignored) {}
+    return '';
+  }
+  // Parallel two-lane race, first step: when the host exposes http.all, the first catalogue
+  // searches of the first two HTTP lanes are fetched together. The lane loop then finds the
+  // answer already stored in httpJson, so the second lane does not pay its search wait.
+  // First Available and data saver never send speculative requests.
+  function parallelSearchPrefetch(lanes, track, deadline) {
+    lanePrefetch = {};
+    try {
+      if (firstAvailable()) return;
+      if (!hasFeature('http.all') || !myspoti.http || typeof myspoti.http.all !== 'function') return;
+      if (lanes.length < 2 || deadline - Date.now() < 2600) return;
+      var asks = [];
+      for (var i = 0; i < lanes.length && asks.length < 2; i++) {
+        // The caller only passes lanes already enabled by laneEnabled (NC_HOOKS scope).
+        var u = firstSearchUrl(lanes[i], track);
+        if (u && !asks.some(function (a) { return a.url === u; })) asks.push({ lane: lanes[i], url: u });
+      }
+      if (asks.length < 2) return;
+      var left = deadline - Date.now();
+      var timeout = Math.max(1400, Math.min(2400, left - 1200));
+      var answers = myspoti.http.all(asks.map(function (a) {
+        return { url: a.url, headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: timeout };
+      })) || [];
+      var stored = [];
+      for (var j = 0; j < asks.length; j++) {
+        var r = answers[j];
+        var data = null;
+        try { if (r && r.ok) data = r.json(); } catch (ignored) {}
+        lanePrefetch[asks[j].url] = { at: Date.now(), res: { data: data, status: r ? r.status : 0, headers: r ? r.headers : null } };
+        if (r) stored.push(asks[j].lane);
+      }
+      NC_LOG_ALWAYS('[NC-RACE] prefetch=' + stored.join(',') + ' asked=' + asks.map(function (a) { return a.lane; }).join(','));
+    } catch (ignored) {}
+  }
+
   // ── Deezer lane (Eclipse personal manifests, deezer.rickyaddons.dpdns.org) ────────
   function resolveDeezer(cfg, track, deadline) {
     var lossy = cfg.lossy === true;
     var rec = cachedRec(track, lossy);
     if (rec) return rec;
     var _dmissKey = 'deezer_miss_v1';
-    var _dtrackId = (tidyTitle(track.title) + '|' + firstArtist(track) + '|' + Number(track.durationMs || 0)).toLowerCase();
+    // Targeted negative cache: with an ISRC the miss belongs to that recording only, so a
+    // different master/version of the same title is not blocked; otherwise title|artist|duration.
+    var _dtrackId = clean(track.isrc)
+      ? ('isrc:' + clean(track.isrc).toLowerCase())
+      : (tidyTitle(track.title) + '|' + firstArtist(track) + '|' + Number(track.durationMs || 0)).toLowerCase();
     if (!(track && track._nalivyRefresh === true)) {
       if (missActive(_dmissKey, _dtrackId)) return null;
     }
@@ -3835,7 +3920,9 @@ var NC_BRIDGES = (function () {
     // (NetEase/Meting, Monochrome, GD Studio) still answer FLAC when Tido is 403, as
     // Tido-Bridge-Revera does. Rest them 60 s (not 5 min) only when a whole pass failed.
     var _tmissKey = 'tido_miss_v1';
-    var _ttrackId = (tidyTitle(track.title) + '|' + firstArtist(track) + '|' + Number(track.durationMs || 0)).toLowerCase();
+    var _ttrackId = clean(track.isrc)
+      ? ('isrc:' + clean(track.isrc).toLowerCase())
+      : (tidyTitle(track.title) + '|' + firstArtist(track) + '|' + Number(track.durationMs || 0)).toLowerCase();
     if (!(track && track._nalivyRefresh === true)) {
       if (missActive(_tmissKey, _ttrackId)) return null;
     }
@@ -4182,6 +4269,7 @@ var NC_BRIDGES = (function () {
     tidoHq: function (track, deadline) { return resolveTido(TIDO_HQ, track, deadline); },
     tidoLossy: function (track, deadline) { return resolveTido(TIDO_LOSSY, track, deadline); },
     neteaseMeting: neteaseMeting,
+    parallelSearch: parallelSearchPrefetch,
     warm: warm
   };
 })();
@@ -4698,7 +4786,9 @@ var NC_BRIDGES = (function () {
   function neteaseResolve(track, compressedOnly, deadline, forDownload, saveData) {
     if (!settingOn('enable_netease', true)) return null;
     var _nmissKey = 'netease_miss_v1';
-    var _ntrackId = (norm(track.title) + '|' + norm(track.artist || track.artists) + '|' + Number(track.durationMs || 0) + '|' + (compressedOnly ? 'c' : 'h')).toLowerCase();
+    var _nIsrc = txt(track.isrc).replace(/^\s+|\s+$/g, '');
+    var _ntrackId = ((_nIsrc ? 'isrc:' + _nIsrc.toLowerCase() + '|' : '') +
+      norm(track.title) + '|' + norm(track.artist || track.artists) + '|' + Number(track.durationMs || 0) + '|' + (compressedOnly ? 'c' : 'h')).toLowerCase();
     if (!(track && track._nalivyRefresh === true)) {
       if (missActive(_nmissKey, _ntrackId)) return null;
     }
@@ -4856,6 +4946,7 @@ var NC_BRIDGES = (function () {
   myspoti.provide('audio-source', function (track) {
     if (!track || !track.title) return null;
     var start = Date.now();
+    NC_CALL_START = start;
     var engine = NC_ENGINES.current();
     var ahead = track.ahead === true;
     NC_DIAG.clear();
@@ -4939,6 +5030,13 @@ var NC_BRIDGES = (function () {
     var lossyMin = { 'netease-lossy': 2600, 'jiosaavn': 2400, 'deezer-lossy': 3000, 'youtube': 3200, 'tido-lossy': 2500 };
     var skippedLossy = [];
     var windowEnd = engine.hqWindow > 0 ? Math.min(deadline - lossyReserve, start + engine.hqWindow) : deadline;
+    // Parallel two-lane race: pre-search the first two HTTP lanes together (Deezer/Arcod/Tido).
+    if (!engine.saveData) {
+      var raceLanes = order.filter(function (l) {
+        return l === 'deezer-hq' || l === 'deezer-lossy' || l === 'arcod-hq' || l === 'tido-hq' || l === 'tido-lossy';
+      });
+      if (raceLanes.length >= 2) NC_BRIDGES.parallelSearch(raceLanes, track, windowEnd);
+    }
     var lanesTried = 0;
     var laneTimes = [];
     for (var i = 0; i < order.length; i++) {
