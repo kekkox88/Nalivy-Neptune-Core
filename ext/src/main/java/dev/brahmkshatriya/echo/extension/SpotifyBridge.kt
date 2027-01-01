@@ -21,6 +21,7 @@ import dev.brahmkshatriya.echo.common.models.Feed
 import dev.brahmkshatriya.echo.common.models.Playlist
 import dev.brahmkshatriya.echo.common.models.Radio
 import dev.brahmkshatriya.echo.common.models.Shelf
+import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.common.settings.Setting
 import dev.brahmkshatriya.echo.common.settings.Settings
@@ -43,6 +44,9 @@ internal class SpotifyBridge(private val provider: SpotifyExtension) : Extension
 
     override suspend fun loadTrack(track: Track, isDownload: Boolean): Track =
         provider.loadTrack(track, isDownload)
+    override suspend fun loadStreamableMedia(
+        streamable: Streamable, isDownload: Boolean,
+    ): Streamable.Media = provider.loadStreamableMedia(streamable, isDownload)
     override suspend fun loadFeed(track: Track): Feed<Shelf>? = provider.loadFeed(track)
 
     override suspend fun loadAlbum(album: Album): Album = provider.loadAlbum(album)

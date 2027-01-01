@@ -4,9 +4,14 @@ One extension for **Echo Neptune** (and Echo): metadata from a selected extensio
 (Spotify, Deezer, YouTube Music, ...), audio from Nalivy Core, and RSS podcasts.
 No need to install Nalivy Combine, Nalivy Core and Nalivy Podcast separately.
 
-- **Metadata**: choose any installed music extension in settings (or "None" for
-  podcasts and Core audio only). Search, Home, Library, albums, artists, playlists,
-  save, like, follow, share and playlist edits are delegated to it.
+- **Built-in Spotify metadata (test)**: the Spotify metadata functions of
+  [echo-spotify-extension](https://github.com/thenewgessiko/echo-spotify-extension)
+  by TheNewGessiko are included directly in this extension (search, Home with New
+  Music Friday and Release Radar, Library, albums, artists, playlists, save, like,
+  follow, share, playlist edits, lyrics, optional Spotify login). It is the default
+  metadata source: no separate Spotify metadata extension is needed.
+- **Metadata**: the metadata source can also be any installed music extension, or
+  "None" for podcasts and Core audio only.
 - **Audio (Nalivy Core)**: built-in audio provider, always available. It runs the
   Nalivy Core script (`main.js`) on Rhino and exposes its approved sources:
   Deezer (HQ FLAC / lossy MP3 320), Arcod (HQ FLAC), Stash Tidal (HQ FLAC DASH up to
@@ -48,7 +53,8 @@ No need to install Nalivy Combine, Nalivy Core and Nalivy Podcast separately.
 
 ## Settings
 
-- Metadata Extension (list of installed music extensions + None)
+- Metadata Extension (built-in Spotify, installed music extensions, or None)
+- Spotify settings (General, Home customization, Developer diagnostics)
 - Priority Mode
 - Quality first: play FLAC from another provider
 - Preferred Stream Extension (default: **Nalivy Neptune Core · audio**) + up to 9
@@ -77,5 +83,7 @@ python tools/gen_mainjs.py [path/to/main.js]
 ## Credits and license
 
 Nalivy Neptune Core by kekkox88, based on Nalivy Core (Aura Eclipse · Nuvola) and
-Combine (TheNewGessiko). YouTube Music / Video part: YouTube Music Download Helper,
-Copyright (C) 2026 y-exe. GPL-3.0 — see `LICENSE.md`.
+Combine (TheNewGessiko). Built-in Spotify metadata merged from
+echo-spotify-extension (TheNewGessiko; original contributors Brahmkshatriya,
+TheWinner02, Luftnos, PwL, Adolar0042). YouTube Music / Video part: YouTube Music
+Download Helper, Copyright (C) 2026 y-exe. GPL-3.0 — see `LICENSE.md`.
