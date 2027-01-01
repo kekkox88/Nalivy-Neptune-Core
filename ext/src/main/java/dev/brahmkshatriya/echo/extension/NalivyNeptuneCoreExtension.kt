@@ -60,6 +60,7 @@ import dev.brahmkshatriya.echo.extension.nalivycore.CoreFilters
 import dev.brahmkshatriya.echo.extension.nalivycore.Episode
 import dev.brahmkshatriya.echo.extension.nalivycore.MainJs
 import dev.brahmkshatriya.echo.extension.nalivycore.NalivyJsHost
+import dev.brahmkshatriya.echo.extension.deezer.DeezerExtension
 import dev.brahmkshatriya.echo.extension.nalivycore.RssFeed
 import dev.brahmkshatriya.echo.extension.nalivycore.Show
 import kotlinx.coroutines.CancellationException
@@ -144,6 +145,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         const val KEY_METADATA_EXT = "metadata_extension"
         const val BUILTIN_SPOTIFY_ID = "builtin_spotify"
         const val BUILTIN_SPOTIFY_NAME = "Spotify (integrato)"
+        const val BUILTIN_DEEZER_ID = "builtin_deezer"
+        const val BUILTIN_DEEZER_NAME = "Deezer (integrato)"
         const val KEY_STREAM_EXT = "stream_extension"
         const val KEY_FIRST_AVAILABLE = "first_available"
         const val KEY_PREFER_LOSSLESS = "prefer_lossless"
@@ -355,6 +358,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     override fun setSettings(settings: Settings) {
         this.settings = settings
         runCatching { spotifyProvider.setSettings(settings) }
+        runCatching { deezerProvider.setSettings(settings) }
     }
 
     protected open val spotifyFilesDir: File? = null
@@ -383,6 +387,25 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             Metadata("", "", ImportType.File, ExtensionType.MUSIC, BUILTIN_SPOTIFY_ID,
                 BUILTIN_SPOTIFY_NAME, "1.1.0", "", ""),
             Injectable<ExtensionClient>({ spotifyBridge }, emptyList())
+        )
+    }
+
+    private val deezerProvider: DeezerExtension by lazy {
+        object : DeezerExtension() {
+            override suspend fun copyDiagnosticReport(report: String): Boolean =
+                copyNeptuneDiagnosticReport(report)
+            override suspend fun exportDiagnosticReport(report: String): String? =
+                exportNeptuneDiagnosticReport(report)
+        }
+    }
+
+    private val deezerBridge: DeezerBridge by lazy { DeezerBridge(deezerProvider) }
+
+    private val builtInDeezerExtension: MusicExtension by lazy {
+        MusicExtension(
+            Metadata("", "", ImportType.File, ExtensionType.MUSIC, BUILTIN_DEEZER_ID,
+                BUILTIN_DEEZER_NAME, "1.0.1", "", ""),
+            Injectable<ExtensionClient>({ deezerBridge }, emptyList())
         )
     }
 
@@ -435,8 +458,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         // The built-in Nalivy Core audio provider is always available.
         val altIds = listOf("none", CORE_AUDIO_ID) + extIds
         val altNames = listOf(Localization.text("None"), CORE_AUDIO_NAME) + extNames
-        val metaIds = listOf(BUILTIN_SPOTIFY_ID, "none") + extIds
-        val metaNames = listOf(BUILTIN_SPOTIFY_NAME, Localization.text("None")) + extNames
+        val metaIds = listOf(BUILTIN_SPOTIFY_ID, BUILTIN_DEEZER_ID, "none") + extIds
+        val metaNames = listOf(BUILTIN_SPOTIFY_NAME, BUILTIN_DEEZER_NAME, Localization.text("None")) + extNames
         // Metadata defaults to the built-in Spotify provider (merged echo-spotify-extension).
         val metaDefault = 0
 
@@ -505,6 +528,16 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                     "Spotify · " + Localization.text("Diagnostics")
                 else "Spotify · " + item.title
                 settingsList.add(SettingCategory(title, item.key, item.items))
+            } else {
+                settingsList.add(item)
+            }
+        }
+
+        // Deezer settings: merged echo-deezer-extension.
+        val deezerCategories = runCatching { deezerProvider.getSettingItems() }.getOrNull().orEmpty()
+        for (item in deezerCategories) {
+            if (item is SettingCategory) {
+                settingsList.add(SettingCategory("Deezer · " + item.title, item.key, item.items))
             } else {
                 settingsList.add(item)
             }
@@ -599,6 +632,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         } else null
         val choice = selectedValue ?: setValues?.firstOrNull()
         if (choice == BUILTIN_SPOTIFY_ID) return builtInSpotifyExtension
+        if (choice == BUILTIN_DEEZER_ID) return builtInDeezerExtension
         val exts = awaitExtensions()
         if (choice == "none") return null
         if (selectedValue == null && setValues.isNullOrEmpty()) {
