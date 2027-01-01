@@ -9,7 +9,8 @@ No need to install Nalivy Combine, Nalivy Core and Nalivy Podcast separately.
   save, like, follow, share and playlist edits are delegated to it.
 - **Audio (Nalivy Core)**: built-in audio provider, always available. It runs the
   Nalivy Core script (`main.js`) on Rhino and exposes its approved sources:
-  Deezer (HQ FLAC / lossy MP3 320), Arcod (HQ FLAC), Tido (HQ FLAC / lossy AAC,
+  Deezer (HQ FLAC / lossy MP3 320), Arcod (HQ FLAC), Stash Tidal (HQ FLAC DASH up to
+  24/96 and lossy AAC 320, community relay), Tido (HQ FLAC / lossy AAC,
   with Monochrome fallback), NetEase (HQ FLAC / lossy), JioSaavn (lossy), YouTube
   Music (lossy AAC/Opus). Engines: Nuvola Adaptive (default), Nuvola HQ,
   Nuvola Lossy. "Follow Echo quality" maps Echo's stream quality to the engine.
@@ -54,7 +55,7 @@ No need to install Nalivy Combine, Nalivy Core and Nalivy Podcast separately.
   alternative audio extensions, including the metadata extension and other providers
 - Podcast: "Podcast in Home e Ricerca", "Podcast in cima a Home"
 - Nalivy Core · audio: engine, follow Echo quality, song cache, First Available,
-  source switches (Deezer, Arcod, Tido, NetEase, JioSaavn, YouTube Music), debug log
+  source switches (Deezer, Arcod, Stash Tidal, Tido, NetEase, JioSaavn, YouTube Music), debug log
 - Developer: diagnostic mode, diagnostic report, copy/export
 
 ## Build

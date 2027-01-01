@@ -113,9 +113,9 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         fun laneOrderFor(engine: String?): String {
             val e = engine.orEmpty().lowercase(Locale.ROOT)
             return if (e.contains("lossy") || e.contains("colibr"))
-                "jiosaavn,netease-lossy,deezer-lossy,youtube,tido-lossy"
+                "jiosaavn,netease-lossy,stash-lossy,deezer-lossy,youtube,tido-lossy"
             else
-                "neptune,netease-hq,deezer-hq,arcod-hq,tido-hq,jiosaavn,netease-lossy,deezer-lossy,youtube,tido-lossy"
+                "neptune,netease-hq,deezer-hq,arcod-hq,stash-hq,tido-hq,jiosaavn,netease-lossy,stash-lossy,deezer-lossy,youtube,tido-lossy"
         }
 
         fun isSpotifyExtension(id: String?, name: String?): Boolean =
@@ -2365,7 +2365,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             "adaptiveSwitch" -> "true"
             "debugLogs" -> debugLogsEnabled().toString()
             // Every source stays active: the toggles are hidden and old "off" values are ignored.
-            "enable_deezer", "enable_arcod", "enable_tido", "enable_netease", "enable_jiosaavn", "enable_ytm" ->
+            "enable_deezer", "enable_arcod", "enable_stash", "enable_tido", "enable_netease", "enable_jiosaavn", "enable_ytm" ->
                 "true"
             "cacheSongs" -> coreSettingBool("cacheSongs", true).toString()
             "firstAvailable" -> coreSettingBool("firstAvailable", true).toString()

@@ -44,6 +44,8 @@ class NalivyJsHostTest {
         assertTrue(MainJs.text().contains("myspoti.network"))
         assertTrue(MainJs.text().contains("enable_arcod"))
         assertTrue(MainJs.text().contains("arcod-hq"))
+        assertTrue(MainJs.text().contains("enable_stash"))
+        assertTrue(MainJs.text().contains("stash-hq"))
     }
 
     @Test

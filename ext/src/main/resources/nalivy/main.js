@@ -13,7 +13,7 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.59';
+var NC_VERSION = '1.3.60';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
 var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0, rateLimited: 0, retryAfter: 0, lyrics: 0, lyricsHit: 0 };
 // Start time of the current audio-source call: a prefetched lane search is valid only in that call.
@@ -4500,6 +4500,175 @@ var NC_BRIDGES = (function () {
     return null;
   }
 
+  // ── Stash Tidal relay: Tidal catalogue (FLAC up to Hi-Res via DASH, AAC 320) ──────
+  // Public defaults: shared token and signing key shipped in the Stash Tidal Relay
+  // extension manifest. Streams are signed per install (free quota: 300 lossless/day).
+  // HQ lane: signed app lane (signed MPD URL, MPD fetched inline), then unsigned MSE lane.
+  // Lossy lane: unsigned AAC 320 lane. Nothing is logged with tokens or signed URLs.
+  var STASH_BASE = 'https://stash-addon-tidal.stash-addons.workers.dev';
+  var STASH_TOKEN = '7f36c37abcab2764dd0ece4ff9dd306494bc584472743611e5a381e604612418';
+  var STASH_KEY = '55d63668c70e1e10c016cd0dbdbff710ba1f3d011957270e02b2e962490dd8c6';
+  function stashHex(n) {
+    var s = '';
+    for (var i = 0; i < n; i++) s += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16));
+    return s;
+  }
+  function stashInstallId() {
+    try {
+      var v = myspoti.storage.get('nc_stash_install_v1');
+      if (typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v)) return v;
+    } catch (ignored) {}
+    var id = stashHex(8) + '-' + stashHex(4) + '-' + stashHex(4) + '-' + stashHex(4) + '-' + stashHex(12);
+    try { myspoti.storage.set('nc_stash_install_v1', id); } catch (ignored) {}
+    return id;
+  }
+  function stashClockOffset() {
+    try {
+      var v = myspoti.storage.get('nc_stash_clock_v1');
+      return typeof v === 'number' && isFinite(v) ? v : 0;
+    } catch (ignored) { return 0; }
+  }
+  function stashLearnClock(response) {
+    var server = parseInt(hdr(response, 'x-stash-server-time'), 10);
+    if (!isFinite(server) || server <= 0) return false;
+    var off = server - Math.floor(Date.now() / 1000);
+    if (Math.abs(off) > 86400) return false;
+    try { myspoti.storage.set('nc_stash_clock_v1', off); } catch (ignored) {}
+    return true;
+  }
+  function stashSignHeaders(payload) {
+    var h = {};
+    if (typeof myspoti.util.hmacSha256 !== 'function') return h;
+    var ts = String(Math.floor(Date.now() / 1000) + stashClockOffset());
+    var install = stashInstallId();
+    h['X-Stash-Install'] = install;
+    h['X-Stash-Ts'] = ts;
+    h['X-Stash-Auth'] = myspoti.util.hmacSha256(STASH_KEY, install + ':' + payload + ':' + ts);
+    return h;
+  }
+  function stashHeaders(extra) {
+    var h = { 'X-Access-Token': STASH_TOKEN };
+    if (extra) Object.keys(extra).forEach(function (k) { h[k] = extra[k]; });
+    return h;
+  }
+  function stashRows(res, rows, seen) {
+    var list = res && res.data && res.data.tracks;
+    if (Object.prototype.toString.call(list) !== '[object Array]') return;
+    for (var i = 0; i < list.length && i < 60; i++) {
+      var row = list[i];
+      if (!row || !row.id || !row.title || seen[row.id]) continue;
+      seen[row.id] = true;
+      rows.push(row);
+    }
+  }
+  function stashExpires(data) {
+    var exp = Number(data && data.expiresAt || 0) || 0;
+    if (!exp && data && data.url) {
+      var m = /[?&]exp=(\d{6,})/.exec(String(data.url));
+      if (m) exp = Number(m[1]);
+    }
+    return exp > 0 ? Math.max(0, Math.min(600000, Math.round(exp * 1000 - Date.now() - 15000))) : 300000;
+  }
+  function resolveStash(track, deadline, lossy) {
+    if (!track || !track.title || deadline - Date.now() < 1200) return null;
+    var key = 'stash-tidal';
+    if (cooled(key)) return null;
+    var queries = [];
+    var isrc = clean(track.isrc);
+    if (isrc) queries.push(isrc);
+    var q = queryOf(track);
+    if (q && q !== isrc) queries.push(q);
+    if (!queries.length) return null;
+    var rows = [], seen = {}, status = 0, headers = null;
+    function search(text) {
+      var res = httpJson(STASH_BASE + '/search?' + query({ q: text, limit: 30 }), deadline, stashHeaders(), 2500);
+      status = Number(res.status) || 0;
+      headers = res.headers;
+      if (status === 200) stashRows(res, rows, seen);
+      return status;
+    }
+    for (var qi = 0; qi < queries.length && deadline - Date.now() > 900; qi++) {
+      var st = search(queries[qi]);
+      if (st === 401 || st === 403) { coolDown(key, 900000); return null; }
+      if (st === 429) { coolDown(key, coolAfter(429, { headers: headers }, 60000)); return null; }
+      if (st >= 500 || st === 0) { coolDown(key, 120000); return null; }
+      if (pick(track, rows).length) break;
+    }
+    var matches = pick(track, rows);
+    if (!matches.length && rows.length && deadline - Date.now() > 1600) {
+      var titleOnly = clean(track.title);
+      if (titleOnly) {
+        var st2 = search(titleOnly);
+        if (st2 === 401 || st2 === 403) { coolDown(key, 900000); return null; }
+        if (st2 === 429) { coolDown(key, coolAfter(429, { headers: headers }, 60000)); return null; }
+        matches = pick(track, rows);
+      }
+    }
+    if (!matches.length) {
+      try { myspoti.log('[NC-STASH] result=miss stage=match rows=' + rows.length); } catch (ignored) {}
+      return null;
+    }
+    for (var m = 0; m < matches.length && m < 3 && deadline - Date.now() > 900; m++) {
+      var tid = matches[m].item.id;
+      if (lossy) {
+        var la = httpJson(STASH_BASE + '/stream/' + encodeURIComponent(tid) + '?aac=only', deadline, stashHeaders(), 3000);
+        if (la.status === 429) { coolDown(key, coolAfter(429, la, 60000)); return null; }
+        if (la.status === 401 || la.status === 403) { coolDown(key, 900000); return null; }
+        if (!la.data || !la.data.url) continue;
+        var aurl = allowedUrl(la.data.url, 'Stash Tidal');
+        if (!aurl) continue;
+        var aout = { url: aurl, codec: 'aac', format: 'm4a', provider: 'Stash Tidal', isrcMatched: matches[m].isrcMatched === true };
+        aout.expiresInMs = stashExpires(la.data);
+        var adur = Number(track && track.durationMs || 0);
+        if (adur > 0) aout.durationMs = Math.round(adur);
+        try { myspoti.log('[NC-STASH] result=found lane=aac codec=aac'); } catch (ignored) {}
+        return aout;
+      }
+      var signed = typeof myspoti.util.hmacSha256 === 'function' && typeof myspoti.util.base64Encode === 'function';
+      if (typeof myspoti.util.base64Encode !== 'function') return null;
+      var lanes = signed ? ['app', 'mse'] : ['mse'];
+      for (var li = 0; li < lanes.length && deadline - Date.now() > 700; li++) {
+        var lane = lanes[li];
+        var streamUrl = STASH_BASE + '/stream/' + encodeURIComponent(tid) + (lane === 'mse' ? '?web=mse' : '');
+        var streamHeaders = lane === 'mse' ? stashHeaders() : stashHeaders(stashSignHeaders(tid));
+        var sr = httpJson(streamUrl, deadline, streamHeaders, 3500);
+        if (sr.status === 401 && lane === 'app' && stashLearnClock(sr) && deadline - Date.now() > 900) {
+          sr = httpJson(streamUrl, deadline, stashHeaders(stashSignHeaders(tid)), 3500);
+        }
+        if (sr.status === 429) { coolDown(key, coolAfter(429, sr, 60000)); break; }
+        if (sr.status === 401 || sr.status === 403) { coolDown(key, 900000); break; }
+        if (!sr.data) continue;
+        var d = sr.data;
+        var mpd = '';
+        if (lane === 'mse') {
+          if (typeof d.mpd === 'string' && d.mpd.indexOf('<MPD') >= 0) mpd = d.mpd;
+        } else if (d.url) {
+          var mpdUrl = allowedUrl(d.url, 'Stash Tidal');
+          if (mpdUrl) {
+            var raw = request(mpdUrl, deadline, {}, 3000);
+            if (raw && raw.ok && typeof raw.body === 'string' && raw.body.indexOf('<MPD') >= 0) mpd = raw.body;
+          }
+        }
+        if (!mpd) continue;
+        var out = {
+          manifest: myspoti.util.base64Encode(mpd),
+          codec: 'flac', format: 'dash-flac', provider: 'Stash Tidal',
+          isrcMatched: matches[m].isrcMatched === true
+        };
+        var depth = Number(d.bitDepth || 0), rate = Number(d.sampleRate || 0);
+        if (depth >= 8 && depth <= 32) out.bitDepth = Math.round(depth);
+        if (rate >= 8000 && rate <= 768000) out.sampleRate = Math.round(rate);
+        out.expiresInMs = stashExpires(lane === 'app' ? d : { url: '' });
+        var dur = Number(track && track.durationMs || 0);
+        if (dur > 0) out.durationMs = Math.round(dur);
+        try { myspoti.log('[NC-STASH] result=found lane=' + lane + ' codec=flac ' + (out.bitDepth || '') + '/' + (out.sampleRate || '')); } catch (ignored) {}
+        return out;
+      }
+    }
+    try { myspoti.log('[NC-STASH] result=miss stage=stream'); } catch (ignored) {}
+    return null;
+  }
+
   // ── Lyrics (NetEase): search the catalogue, then fetch the LRC of the best match ──
   // Output follows the host's `lyrics` hook: { provider, synced, lines:[{time,text}] }
   // or { provider, plain }. Synced lines win; plain text is used when no timestamps exist.
@@ -4565,6 +4734,8 @@ var NC_BRIDGES = (function () {
     deezerPool: dzPoolSnapshot,
     neptune: function (track, deadline) { return resolveNeptune(track, deadline); },
     arcodHq: function (track, deadline) { return resolveArcod(track, deadline); },
+    stashHq: function (track, deadline) { return resolveStash(track, deadline, false); },
+    stashLossy: function (track, deadline) { return resolveStash(track, deadline, true); },
     deezerHq: function (track, deadline) { return resolveDeezer(DEEZER_HQ, track, deadline); },
     deezerLossy: function (track, deadline) { return resolveDeezer(DEEZER_LOSSY, track, deadline); },
     tidoHq: function (track, deadline) { return resolveTido(TIDO_HQ, track, deadline); },
@@ -4640,9 +4811,9 @@ var NC_BRIDGES = (function () {
     // Fastest lanes first: Neptune is an instant miss for artists outside its catalog,
     // NetEase and Deezer FLAC answer in ~0.5-2 s; Tido (Tidal) is slow/unstable with Monochrome fallback.
     // Lossy rescue: JioSaavn answers in ~0.5-1.5 s, then NetEase, Deezer, YouTube, Tido.
-    var HQ_ORDER = ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'tido-hq', 'jiosaavn', 'netease-lossy', 'deezer-lossy', 'youtube', 'tido-lossy'];
-    var LOSSY_ORDER = ['jiosaavn', 'netease-lossy', 'deezer-lossy', 'youtube', 'tido-lossy'];
-    var HQ_LANES = { 'neptune': true, 'deezer-hq': true, 'arcod-hq': true, 'tido-hq': true, 'netease-hq': true };
+    var HQ_ORDER = ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'stash-hq', 'tido-hq', 'jiosaavn', 'netease-lossy', 'stash-lossy', 'deezer-lossy', 'youtube', 'tido-lossy'];
+    var LOSSY_ORDER = ['jiosaavn', 'netease-lossy', 'stash-lossy', 'deezer-lossy', 'youtube', 'tido-lossy'];
+    var HQ_LANES = { 'neptune': true, 'deezer-hq': true, 'arcod-hq': true, 'stash-hq': true, 'tido-hq': true, 'netease-hq': true };
     var ENGINES = {
       adaptive: {
         key: 'adaptive', label: 'Nuvola Adaptive',
@@ -4667,7 +4838,7 @@ var NC_BRIDGES = (function () {
     };
     var DEFAULT_CAPS = {
       neptune: 3500,
-      'deezer-hq': 8000, 'deezer-lossy': 5000, 'arcod-hq': 7000, 'tido-hq': 7000, 'tido-lossy': 4000,
+      'deezer-hq': 8000, 'deezer-lossy': 5000, 'arcod-hq': 7000, 'stash-hq': 5000, 'stash-lossy': 3500, 'tido-hq': 7000, 'tido-lossy': 4000,
       'netease-hq': 4000, 'netease-lossy': 3500, jiosaavn: 3000, youtube: 6000
     };
     var ENGINE_CAPS = {
@@ -4787,7 +4958,7 @@ var NC_BRIDGES = (function () {
     // A cached address is valid only for the same enabled sources: turning a source
     // off must not keep serving its cached answer.
     function sourceMask() {
-      return ['deezer', 'arcod', 'tido', 'netease', 'jiosaavn', 'ytm', 'ytv'].map(function (name) {
+      return ['deezer', 'arcod', 'tido', 'stash', 'netease', 'jiosaavn', 'ytm', 'ytv'].map(function (name) {
         var key = 'enable_' + name;
         return settingOn(key, true) ? '1' : '0';
       }).join('');
@@ -4909,7 +5080,7 @@ var NC_BRIDGES = (function () {
       } catch (ignored) {}
     }
     // Expected lane time (ms) before a real measurement exists.
-    var SPEED = { neptune: 1500, 'netease-hq': 2500, 'deezer-hq': 2500, 'arcod-hq': 2500, 'tido-hq': 6500,
+    var SPEED = { neptune: 1500, 'netease-hq': 2500, 'deezer-hq': 2500, 'arcod-hq': 2500, 'stash-hq': 2000, 'tido-hq': 6500,
       jiosaavn: 1500, 'netease-lossy': 3000, 'deezer-lossy': 2000, youtube: 5000, 'tido-lossy': 5000 };
     function order(lanes) {
       load();
@@ -5147,6 +5318,7 @@ var NC_BRIDGES = (function () {
     'neptune': 'Nalivy Neptune',
     'deezer-hq': 'Deezer', 'deezer-lossy': 'Deezer',
     'arcod-hq': 'Arcod',
+    'stash-hq': 'Stash Tidal', 'stash-lossy': 'Stash Tidal',
     'tido-hq': 'Tido', 'tido-lossy': 'Tido',
     'netease-hq': 'NetEase', 'netease-lossy': 'NetEase',
     'jiosaavn': 'JioSaavn', 'youtube': 'YouTube'
@@ -5157,6 +5329,7 @@ var NC_BRIDGES = (function () {
     if (lane === 'neptune') return settingOn('enable_neptune', true);
     if (lane === 'deezer-hq' || lane === 'deezer-lossy') return settingOn('enable_deezer', true);
     if (lane === 'arcod-hq') return settingOn('enable_arcod', true);
+    if (lane === 'stash-hq' || lane === 'stash-lossy') return settingOn('enable_stash', true);
     if (lane === 'tido-hq' || lane === 'tido-lossy') return settingOn('enable_tido', true);
     if (lane === 'netease-hq' || lane === 'netease-lossy') return settingOn('enable_netease', true);
     if (lane === 'jiosaavn') return settingOn('enable_jiosaavn', true);
@@ -5174,6 +5347,8 @@ var NC_BRIDGES = (function () {
     if (lane === 'deezer-hq') return settingOn('enable_deezer', true) ? NC_BRIDGES.deezerHq(track, till) : null;
     if (lane === 'deezer-lossy') return settingOn('enable_deezer', true) ? NC_BRIDGES.deezerLossy(track, till) : null;
     if (lane === 'arcod-hq') return settingOn('enable_arcod', true) ? NC_BRIDGES.arcodHq(track, till) : null;
+    if (lane === 'stash-hq') return settingOn('enable_stash', true) ? NC_BRIDGES.stashHq(track, till) : null;
+    if (lane === 'stash-lossy') return settingOn('enable_stash', true) ? NC_BRIDGES.stashLossy(track, till) : null;
     if (lane === 'tido-hq') return settingOn('enable_tido', true) ? NC_BRIDGES.tidoHq(track, till) : null;
     if (lane === 'tido-lossy') return settingOn('enable_tido', true) ? NC_BRIDGES.tidoLossy(track, till) : null;
     if (lane === 'netease-hq') return neteaseResolve(track, false, till, forDownload, false);
@@ -5187,12 +5362,14 @@ var NC_BRIDGES = (function () {
 
   /* ── NC_HOOKS · answer shaping ───────────────────────────────────────────────────── */
   function toAudioAnswer(media, lane) {
-    if (!media || !/^https?:\/\//i.test(String(media.url || ''))) return null;
+    if (!media) return null;
+    var hasManifest = typeof media.manifest === 'string' && media.manifest.length > 0;
+    if (!hasManifest && !/^https?:\/\//i.test(String(media.url || ''))) return null;
     var codec = codecOf(media);
-    var out = { url: String(media.url) };
-    if (media.headers && typeof media.headers === 'object') out.headers = media.headers;
+    var out = hasManifest ? { manifest: String(media.manifest) } : { url: String(media.url) };
+    if (!hasManifest && media.headers && typeof media.headers === 'object') out.headers = media.headers;
     if (media.expiresInMs != null && isFinite(Number(media.expiresInMs))) out.expiresInMs = Math.max(0, Math.round(Number(media.expiresInMs)));
-    if (media.mimeType) out.mimeType = String(media.mimeType);
+    if (!hasManifest && media.mimeType) out.mimeType = String(media.mimeType);
     else if (codec === 'flac') out.mimeType = 'audio/flac';
     else if (codec === 'mp3') out.mimeType = 'audio/mpeg';
     else if (codec === 'aac') out.mimeType = 'audio/mp4';
@@ -5212,7 +5389,18 @@ var NC_BRIDGES = (function () {
     return out;
   }
   function toDownloadFile(media, lane) {
-    if (!media || !/^https?:\/\//i.test(String(media.url || ''))) return null;
+    if (!media) return null;
+    if (media.format === 'dash-flac' && typeof media.manifest === 'string' && media.manifest.length > 0) {
+      var dash = {
+        format: 'dash-flac', manifest: String(media.manifest),
+        provider: String(media.provider || SOURCE_NAME[lane] || 'Nalivy Core').slice(0, 40)
+      };
+      if (media.bitDepth && Number(media.bitDepth) >= 8 && Number(media.bitDepth) <= 32) dash.bitDepth = Number(media.bitDepth);
+      if (media.sampleRate && Number(media.sampleRate) >= 8000 && Number(media.sampleRate) <= 768000) dash.sampleRate = Number(media.sampleRate);
+      if (media.isrcMatched === true) dash.isrcMatched = true;
+      return dash;
+    }
+    if (!/^https?:\/\//i.test(String(media.url || ''))) return null;
     var codec = codecOf(media);
     var format = '';
     if (media.format === 'flac') format = 'flac';
@@ -5361,7 +5549,7 @@ var NC_BRIDGES = (function () {
       lossyReserve = Math.min(lossyReserve, Math.max(0, total - 2600));
     }
     // Useful minimum time for each lossy lane (search + stream).
-    var lossyMin = { 'netease-lossy': 2600, 'jiosaavn': 2400, 'deezer-lossy': 3000, 'youtube': 3200, 'tido-lossy': 2500 };
+    var lossyMin = { 'netease-lossy': 2600, 'jiosaavn': 2400, 'stash-lossy': 2400, 'deezer-lossy': 3000, 'youtube': 3200, 'tido-lossy': 2500 };
     var skippedLossy = [];
     var windowEnd = engine.hqWindow > 0 ? Math.min(deadline - lossyReserve, start + engine.hqWindow) : deadline;
     // Parallel two-lane race: pre-search the first two HTTP lanes together (Deezer/Arcod/Tido).
@@ -5446,7 +5634,7 @@ var NC_BRIDGES = (function () {
       if (!hqLane && track.nc_quality_first !== false && settingOn('qualityFirst', true) && deadline - Date.now() >= 4000) {
         var upgraded = null, upgradedLane = '';
         var probeEnd = Math.min(deadline, Date.now() + 7000);
-        var hqCandidates = ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'tido-hq'];
+        var hqCandidates = ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'stash-hq', 'tido-hq'];
         for (var qi = 0; qi < hqCandidates.length; qi++) {
           var qlane = hqCandidates[qi];
           if (!laneEnabled(qlane)) continue;
@@ -5484,7 +5672,7 @@ var NC_BRIDGES = (function () {
     // them (usually YouTube). If those failed fast (YouTube rate cap, empty answer), the
     // time is still there: give it to the skipped lossy lanes, cheapest need first.
     if (skippedLossy.length && deadline - Date.now() >= 1600) {
-      var rescueOrder = ['jiosaavn', 'netease-lossy', 'deezer-lossy', 'tido-lossy'];
+      var rescueOrder = ['jiosaavn', 'netease-lossy', 'stash-lossy', 'deezer-lossy', 'tido-lossy'];
       for (var ri = 0; ri < rescueOrder.length; ri++) {
         var rl = rescueOrder[ri];
         if (skippedLossy.indexOf(rl) < 0 || !laneEnabled(rl)) continue;
@@ -5533,8 +5721,8 @@ var NC_BRIDGES = (function () {
     var small = quality === 'small' || quality === 'high';
     var lossyFirst = small || !(engine.hqWindow > 0);
     var order = NC_LANE_RANK.order(lossyFirst
-      ? ['deezer-lossy', 'tido-lossy', 'netease-lossy', 'jiosaavn', 'youtube']
-      : ['netease-hq', 'deezer-hq', 'arcod-hq', 'tido-hq', 'deezer-lossy', 'tido-lossy', 'netease-lossy', 'jiosaavn', 'youtube']);
+      ? ['stash-lossy', 'deezer-lossy', 'tido-lossy', 'netease-lossy', 'jiosaavn', 'youtube']
+      : ['netease-hq', 'deezer-hq', 'arcod-hq', 'stash-hq', 'tido-hq', 'stash-lossy', 'deezer-lossy', 'tido-lossy', 'netease-lossy', 'jiosaavn', 'youtube']);
     var files = [], seen = {};
     for (var i = 0; i < order.length && files.length < 10; i++) {
       if (deadline - Date.now() < 1200) break;
@@ -5546,8 +5734,9 @@ var NC_BRIDGES = (function () {
       NC_LANE_RANK.found(lane, Date.now() - start);
       var add = function (m) {
         var f = toDownloadFile(m, lane);
-        if (!f || seen[f.url]) return;
-        seen[f.url] = true;
+        var fileKey = f && (f.url || ('dash:' + String(f.manifest || '').slice(0, 80)));
+        if (!f || !fileKey || seen[fileKey]) return;
+        seen[fileKey] = true;
         files.push(f);
       };
       if (lane === 'youtube') {
@@ -5583,7 +5772,7 @@ var NC_BRIDGES = (function () {
     } catch (ignored) {}
     return {
       live: true,
-      detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV',
+      detail: 'Neptune, Deezer, Arcod, Stash Tidal, Tido, NetEase, JioSaavn, YTM, YTV',
       counters: {
         audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss, laneMiss: NC_COUNTERS.laneMiss,
         hostError: NC_COUNTERS.hostError, budgetOut: NC_COUNTERS.budgetOut, rescue: NC_COUNTERS.rescue, qualityUpgrade: NC_COUNTERS.qualityUpgrade,

@@ -13,6 +13,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -135,6 +137,8 @@ public final class NalivyJsHost {
               var util = {
                 sha1: function (s) { return String(__ncBridge.sha1(String(s))); },
                 sha256: function (s) { return String(__ncBridge.sha256(String(s))); },
+                base64Encode: function (s) { return String(__ncBridge.base64Encode(String(s))); },
+                hmacSha256: function (key, text) { return String(__ncBridge.hmacSha256(String(key), String(text))); },
                 sleep: function (ms) { try { __ncBridge.sleep(Number(ms) || 0); } catch (e) {} }
               };
               var network = {
@@ -346,6 +350,23 @@ public final class NalivyJsHost {
 
         public String sha256(String text) {
             return sha("SHA-256", text);
+        }
+
+        public String base64Encode(String text) {
+            return base64((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+        }
+
+        public String hmacSha256(String key, String text) {
+            try {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec((key == null ? "" : key).getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                byte[] digest = mac.doFinal((text == null ? "" : text).getBytes(StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder(digest.length * 2);
+                for (byte b : digest) sb.append(String.format("%02x", b & 0xff));
+                return sb.toString();
+            } catch (Exception e) {
+                return "";
+            }
         }
 
         public void sleep(double ms) {

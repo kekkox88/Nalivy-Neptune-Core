@@ -23,17 +23,21 @@ class NalivyNeptuneCoreExtensionTest {
         // Every HQ lane comes before every lossy lane in HQ-first engines.
         val lanes = hq.split(",")
         val firstLossy = lanes.indexOfFirst { it != "neptune" && !it.endsWith("-hq") }
-        assertEquals(5, firstLossy)
-        assertEquals(listOf("neptune", "netease-hq", "deezer-hq", "arcod-hq", "tido-hq"), lanes.take(5))
-        assertEquals("jiosaavn", lanes[5])
+        assertEquals(6, firstLossy)
+        assertEquals(listOf("neptune", "netease-hq", "deezer-hq", "arcod-hq", "stash-hq", "tido-hq"), lanes.take(6))
+        assertEquals("jiosaavn", lanes[6])
         assertEquals(true, hq.indexOf("youtube") > hq.indexOf("tido-hq"))
         assertEquals(true, hq.indexOf("jiosaavn") > hq.indexOf("tido-hq"))
         assertEquals(true, hq.indexOf("deezer-hq") < hq.indexOf("arcod-hq"))
         assertEquals(true, hq.indexOf("arcod-hq") < hq.indexOf("tido-hq"))
+        assertEquals(true, hq.indexOf("arcod-hq") < hq.indexOf("stash-hq"))
+        assertEquals(true, hq.indexOf("stash-hq") < hq.indexOf("tido-hq"))
         val lossy = NalivyNeptuneCoreExtension.laneOrderFor(NalivyNeptuneCoreExtension.ENGINE_LOSSY)
         // Fastest lossy lane first: JioSaavn, then NetEase, Deezer, YouTube, Tido.
         assertEquals("jiosaavn", lossy.split(",").first())
         assertEquals(true, lossy.indexOf("netease-lossy") < lossy.indexOf("deezer-lossy"))
+        assertEquals(true, lossy.indexOf("netease-lossy") < lossy.indexOf("stash-lossy"))
+        assertEquals(true, lossy.indexOf("stash-lossy") < lossy.indexOf("deezer-lossy"))
         assertEquals(true, lossy.indexOf("deezer-lossy") < lossy.indexOf("youtube"))
         assertEquals(true, lossy.indexOf("youtube") < lossy.indexOf("tido-lossy"))
         // YouTube Video is off in Echo: the YouTube lane stays but enable_ytv is false.
