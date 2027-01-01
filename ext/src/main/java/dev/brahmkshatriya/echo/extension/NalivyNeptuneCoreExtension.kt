@@ -444,11 +444,54 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     private fun isDeezerLoginSelected(): Boolean =
         isDeezerMetadataSelected() || isDeezerStreamSelected()
 
-    // Keep Spotify login available whenever Spotify is the metadata provider, even when
-    // Deezer is selected only as an audio source. Deezer login (forms) is still exposed
-    // in that case, so both providers can be authenticated independently.
-    override val webViewRequest: WebViewRequest<List<User>>
-        get() = if (isDeezerMetadataSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
+    // Single WebView that can authenticate BOTH providers in the same session.
+    // The initial page offers a link to Spotify login and a link to Deezer login; the
+    // matching provider logic is delegated to the corresponding provider request.
+    // This keeps both sessions (Spotify cookie + Deezer ARL/token) alive together.
+    override val webViewRequest: WebViewRequest<List<User>> = object :
+        WebViewRequest.Cookie<List<User>>, WebViewRequest.Headers<List<User>> {
+        override val dontCache = true
+        override val initialUrl = run {
+            val html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+                "<title>Nalivy Neptune Core - Login</title></head><body style=\"font-family:sans-serif;padding:24px\">" +
+                "<h2>Nalivy Neptune Core - Login</h2>" +
+                "<p>Scegli il provider per il login WebView:</p>" +
+                "<p><a href=\"https://accounts.spotify.com/en/login?allow_password=1\">Login Spotify</a></p>" +
+                "<p><a href=\"https://www.deezer.com/login?redirect_type=page&amp;redirect_link=%2Faccount%2F\">Login Deezer</a></p>" +
+                "</body></html>"
+            ("data:text/html;charset=utf-8," + java.net.URLEncoder.encode(html, "UTF-8")).toGetRequest(
+                mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36")
+            )
+        }
+        override val stopUrlRegex = Regex(
+            "(https://accounts\\.spotify\\.com/.{2}/status.*)|(https://open\\.spotify\\.com)|(https://www\\.deezer\\.com/account/.*)"
+        )
+        override val interceptUrlRegex = Regex("https://www\\.deezer\\.com/ajax/gw-light\\.php\\?method=deezer_userAuth.*")
+
+        override suspend fun onStop(requests: List<NetworkRequest>): List<User>? {
+            val deezerRequest = requests.firstOrNull { it.url.contains("deezer.com/ajax/gw-light") }
+            if (deezerRequest != null) {
+                val headersReq = deezerProvider.webViewRequest
+                if (headersReq is WebViewRequest.Headers<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    return (headersReq as WebViewRequest.Headers<List<User>>).onStop(listOf(deezerRequest))
+                }
+            }
+            return null
+        }
+
+        override suspend fun onStop(url: NetworkRequest, cookie: String): List<User>? {
+            if (cookie.contains("sp_dc")) {
+                val cookieReq = spotifyProvider.webViewRequest
+                if (cookieReq is WebViewRequest.Cookie<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    return (cookieReq as WebViewRequest.Cookie<List<User>>).onStop(url, cookie)
+                }
+            }
+            return null
+        }
+    }
 
     @Volatile private var lastLoginProvider: String? = null
 
