@@ -433,15 +433,34 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     private fun isDeezerLoginSelected(): Boolean =
         isDeezerMetadataSelected() || isDeezerStreamSelected()
 
+    // Keep Spotify login available whenever Spotify is the metadata provider, even when
+    // Deezer is selected only as an audio source. Deezer login (forms) is still exposed
+    // in that case, so both providers can be authenticated independently.
     override val webViewRequest: WebViewRequest<List<User>>
-        get() = if (isDeezerLoginSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
+        get() = if (isDeezerMetadataSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
+
+    @Volatile private var lastLoginProvider: String? = null
 
     override fun setLoginUser(user: User?) {
-        if (isDeezerLoginSelected()) deezerProvider.setLoginUser(user) else spotifyProvider.setLoginUser(user)
+        if (user == null) {
+            when (lastLoginProvider) {
+                "deezer" -> deezerProvider.setLoginUser(null)
+                "spotify" -> spotifyProvider.setLoginUser(null)
+            }
+            return
+        }
+        val isSpotifyUser = user.extras.containsKey("cookie")
+        if (isSpotifyUser) {
+            lastLoginProvider = "spotify"
+            spotifyProvider.setLoginUser(user)
+        } else {
+            lastLoginProvider = "deezer"
+            deezerProvider.setLoginUser(user)
+        }
     }
 
     override suspend fun getCurrentUser(): User? =
-        if (isDeezerLoginSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
+        if (isDeezerMetadataSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
 
     override val forms: List<LoginClient.Form>
         get() = if (isDeezerLoginSelected()) deezerProvider.forms else emptyList()
