@@ -418,21 +418,36 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         return selected == BUILTIN_DEEZER_ID
     }
 
+    // Deezer account management is needed whenever Deezer is used as a metadata source
+    // or as an audio source, not only in the first case.
+    private fun isDeezerStreamSelected(): Boolean {
+        return runCatching {
+            if (settings.getString(KEY_STREAM_EXT) == BUILTIN_DEEZER_ID) return true
+            for (i in 1..9) {
+                if (settings.getString("${KEY_STREAM_EXT}_$i") == BUILTIN_DEEZER_ID) return true
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun isDeezerLoginSelected(): Boolean =
+        isDeezerMetadataSelected() || isDeezerStreamSelected()
+
     override val webViewRequest: WebViewRequest<List<User>>
-        get() = if (isDeezerMetadataSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
+        get() = if (isDeezerLoginSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
 
     override fun setLoginUser(user: User?) {
-        if (isDeezerMetadataSelected()) deezerProvider.setLoginUser(user) else spotifyProvider.setLoginUser(user)
+        if (isDeezerLoginSelected()) deezerProvider.setLoginUser(user) else spotifyProvider.setLoginUser(user)
     }
 
     override suspend fun getCurrentUser(): User? =
-        if (isDeezerMetadataSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
+        if (isDeezerLoginSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
 
     override val forms: List<LoginClient.Form>
-        get() = if (isDeezerMetadataSelected()) deezerProvider.forms else emptyList()
+        get() = if (isDeezerLoginSelected()) deezerProvider.forms else emptyList()
 
     override suspend fun onLogin(key: String, data: Map<String, String?>): List<User> =
-        if (isDeezerMetadataSelected()) deezerProvider.onLogin(key, data) else emptyList()
+        if (isDeezerLoginSelected()) deezerProvider.onLogin(key, data) else emptyList()
 
     override suspend fun searchTrackLyrics(clientId: String, track: Track): Feed<Lyrics> =
         spotifyProvider.searchTrackLyrics(clientId, track)
