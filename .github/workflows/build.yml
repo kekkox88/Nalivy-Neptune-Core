@@ -53,5 +53,7 @@ jobs:
         run: |
           VERSION=$(grep '^extVersionName=' gradle.properties | cut -d= -f2)
           TAG="v${VERSION#v}"
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Nalivy Neptune Core ${VERSION}" --notes "Nalivy Neptune Core ${VERSION}"
+          EXTRA=""
+          case "$TAG" in *-test*) EXTRA="--prerelease" ;; esac
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" $EXTRA --title "Nalivy Neptune Core ${VERSION}" --notes "Test build: Nalivy Neptune Core ${VERSION}. Built-in Spotify metadata merged from echo-spotify-extension."
           gh release upload "$TAG" dist/*.eapk --clobber

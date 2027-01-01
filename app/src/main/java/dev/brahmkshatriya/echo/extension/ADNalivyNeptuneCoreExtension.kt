@@ -9,6 +9,9 @@ class ADNalivyNeptuneCoreExtension : NalivyNeptuneCoreExtension() {
     private fun getApplication(): Application = Class.forName("android.app.ActivityThread")
         .getMethod("currentApplication").invoke(null) as Application
 
+    override val spotifyFilesDir: java.io.File?
+        get() = runCatching { java.io.File(getApplication().filesDir, "spotify") }.getOrNull()
+
     protected override suspend fun copyDiagnosticReport(report: String): Boolean {
         val context = runCatching { getApplication() }.getOrNull() ?: return false
         return DiagnosticReportAndroid.copy(context, report)

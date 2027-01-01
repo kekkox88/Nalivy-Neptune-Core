@@ -10,6 +10,8 @@ import dev.brahmkshatriya.echo.common.clients.FollowClient
 import dev.brahmkshatriya.echo.common.clients.HideClient
 import dev.brahmkshatriya.echo.common.clients.HomeFeedClient
 import dev.brahmkshatriya.echo.common.clients.LibraryFeedClient
+import dev.brahmkshatriya.echo.common.clients.LoginClient
+import dev.brahmkshatriya.echo.common.clients.LyricsClient
 import dev.brahmkshatriya.echo.common.clients.LikeClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistEditClient
@@ -19,6 +21,7 @@ import dev.brahmkshatriya.echo.common.clients.SearchFeedClient
 import dev.brahmkshatriya.echo.common.clients.ShareClient
 import dev.brahmkshatriya.echo.common.clients.TrackClient
 import dev.brahmkshatriya.echo.common.helpers.PagedData
+import dev.brahmkshatriya.echo.common.helpers.WebViewRequest
 import dev.brahmkshatriya.echo.common.models.Album
 import dev.brahmkshatriya.echo.common.models.Artist
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
@@ -26,6 +29,8 @@ import dev.brahmkshatriya.echo.common.models.ExtensionType
 import dev.brahmkshatriya.echo.common.models.ImportType
 import dev.brahmkshatriya.echo.common.models.Metadata
 import dev.brahmkshatriya.echo.common.models.Feed
+import dev.brahmkshatriya.echo.common.models.Lyrics
+import dev.brahmkshatriya.echo.common.models.Message
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeed
 import dev.brahmkshatriya.echo.common.models.Feed.Companion.toFeedData
 import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
@@ -37,7 +42,9 @@ import dev.brahmkshatriya.echo.common.models.Shelf
 import dev.brahmkshatriya.echo.common.models.Tab
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.common.models.Track
+import dev.brahmkshatriya.echo.common.models.User
 import dev.brahmkshatriya.echo.common.providers.GlobalSettingsProvider
+import dev.brahmkshatriya.echo.common.providers.MessageFlowProvider
 import dev.brahmkshatriya.echo.common.providers.MusicExtensionsProvider
 import dev.brahmkshatriya.echo.common.providers.NetworkConnectionProvider
 import dev.brahmkshatriya.echo.common.settings.Setting
@@ -47,6 +54,8 @@ import dev.brahmkshatriya.echo.common.settings.SettingList
 import dev.brahmkshatriya.echo.common.settings.SettingSwitch
 import dev.brahmkshatriya.echo.common.settings.SettingTextInput
 import dev.brahmkshatriya.echo.common.settings.Settings
+import kotlinx.coroutines.flow.MutableSharedFlow
+import java.io.File
 import dev.brahmkshatriya.echo.extension.nalivycore.CoreFilters
 import dev.brahmkshatriya.echo.extension.nalivycore.Episode
 import dev.brahmkshatriya.echo.extension.nalivycore.MainJs
@@ -83,7 +92,8 @@ import java.util.Locale
 import java.util.logging.Logger
 
 open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider,
-    GlobalSettingsProvider, NetworkConnectionProvider,
+    GlobalSettingsProvider, NetworkConnectionProvider, MessageFlowProvider,
+    LoginClient.WebView, LyricsClient,
     HomeFeedClient, SearchFeedClient, TrackClient,
     AlbumClient, ArtistClient, PlaylistClient, PlaylistEditClient,
     SaveClient, LikeClient, ShareClient, FollowClient, HideClient, RadioClient,
@@ -132,6 +142,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             else -> ENGINE_ADAPTIVE
         }
         const val KEY_METADATA_EXT = "metadata_extension"
+        const val BUILTIN_SPOTIFY_ID = "builtin_spotify"
+        const val BUILTIN_SPOTIFY_NAME = "Spotify (integrato)"
         const val KEY_STREAM_EXT = "stream_extension"
         const val KEY_FIRST_AVAILABLE = "first_available"
         const val KEY_PREFER_LOSSLESS = "prefer_lossless"
@@ -342,7 +354,53 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
 
     override fun setSettings(settings: Settings) {
         this.settings = settings
+        runCatching { spotifyProvider.setSettings(settings) }
     }
+
+    protected open val spotifyFilesDir: File? = null
+
+    private val spotifyProvider: SpotifyExtension by lazy {
+        object : SpotifyExtension() {
+            override val filesDir: File
+                get() = spotifyFilesDir ?: super.filesDir
+            override suspend fun copyDiagnosticReport(report: String): Boolean =
+                copyNeptuneDiagnosticReport(report)
+            override suspend fun exportDiagnosticReport(report: String): String? =
+                exportNeptuneDiagnosticReport(report)
+        }
+    }
+
+    private suspend fun copyNeptuneDiagnosticReport(report: String): Boolean =
+        copyDiagnosticReport(report)
+
+    private suspend fun exportNeptuneDiagnosticReport(report: String): String? =
+        exportDiagnosticReport(report)
+
+    private val spotifyBridge: SpotifyBridge by lazy { SpotifyBridge(spotifyProvider) }
+
+    private val builtInSpotifyExtension: MusicExtension by lazy {
+        MusicExtension(
+            Metadata("", "", ImportType.File, ExtensionType.MUSIC, BUILTIN_SPOTIFY_ID,
+                BUILTIN_SPOTIFY_NAME, "1.0.1", "", ""),
+            Injectable<ExtensionClient>({ spotifyBridge }, emptyList())
+        )
+    }
+
+    override fun setMessageFlow(messageFlow: MutableSharedFlow<Message>) {
+        spotifyProvider.setMessageFlow(messageFlow)
+    }
+
+    override val webViewRequest: WebViewRequest.Cookie<List<User>>
+        get() = spotifyProvider.webViewRequest
+
+    override fun setLoginUser(user: User?) = spotifyProvider.setLoginUser(user)
+
+    override suspend fun getCurrentUser(): User? = spotifyProvider.getCurrentUser()
+
+    override suspend fun searchTrackLyrics(clientId: String, track: Track): Feed<Lyrics> =
+        spotifyProvider.searchTrackLyrics(clientId, track)
+
+    override suspend fun loadLyrics(lyrics: Lyrics): Lyrics = spotifyProvider.loadLyrics(lyrics)
 
     override fun setGlobalSettings(globalSettings: Settings) {
         this.globalSettings = globalSettings
@@ -377,17 +435,16 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         // The built-in Nalivy Core audio provider is always available.
         val altIds = listOf("none", CORE_AUDIO_ID) + extIds
         val altNames = listOf(Localization.text("None"), CORE_AUDIO_NAME) + extNames
-        val metaIds = listOf("none") + extIds
-        val metaNames = listOf(Localization.text("None")) + extNames
-        // Metadata defaults to Spotify when it is installed, else the first other extension.
-        val spotifyIndex = extIds.indices.firstOrNull { isSpotifyExtension(extIds[it], extNames[it]) } ?: -1
-        val metaDefault = if (spotifyIndex >= 0) spotifyIndex + 1 else if (extIds.isNotEmpty()) 1 else 0
+        val metaIds = listOf(BUILTIN_SPOTIFY_ID, "none") + extIds
+        val metaNames = listOf(BUILTIN_SPOTIFY_NAME, Localization.text("None")) + extNames
+        // Metadata defaults to the built-in Spotify provider (merged echo-spotify-extension).
+        val metaDefault = 0
 
         val settingsList = mutableListOf<Setting>(
             SettingList(
                 Localization.text("Metadata Extension"),
                 KEY_METADATA_EXT,
-                Localization.text("Extension to use for metadata (search, feed, album info, etc.)"),
+                Localization.text("Metadata source: built-in Spotify, an installed extension, or None (podcasts and Core audio only)"),
                 metaNames,
                 metaIds,
                 metaDefault
@@ -482,6 +539,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             }
         }
 
+        runCatching { spotifyProvider.getSettingItems() }.getOrNull()?.let { settingsList.addAll(it) }
         settingsList.add(SettingCategory(developerLabel(), "combine_group_developer", developer))
         return settingsList
     }
@@ -520,19 +578,19 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     }
 
     private suspend fun getMetadataExtensionOrNull(): MusicExtension? {
-        val exts = awaitExtensions()
-        if (exts.isEmpty()) return null
         val selectedValue = runCatching { settings.getString(KEY_METADATA_EXT) }.getOrNull()
-        if (selectedValue == "none") return null
-        if (selectedValue == null) {
-            val setValues = runCatching { settings.getStringSet(KEY_METADATA_EXT) }.getOrNull()
-            if (!setValues.isNullOrEmpty()) {
-                exts.find { it.id in setValues }?.let { return it }
-            }
-            return defaultMetadataExtension(exts)
+        val setValues = if (selectedValue == null) {
+            runCatching { settings.getStringSet(KEY_METADATA_EXT) }.getOrNull()
+        } else null
+        val choice = selectedValue ?: setValues?.firstOrNull()
+        if (choice == BUILTIN_SPOTIFY_ID || (selectedValue == null && setValues.isNullOrEmpty())) {
+            return builtInSpotifyExtension
         }
-        exts.find { it.id == selectedValue || it.name == selectedValue }?.let { return it }
-        val index = selectedValue.toIntOrNull()
+        val exts = awaitExtensions()
+        if (choice == "none") return null
+        if (exts.isEmpty()) return null
+        exts.find { it.id == choice || it.name == choice }?.let { return it }
+        val index = choice?.toIntOrNull()
         if (index != null && index in exts.indices) return exts[index]
         return defaultMetadataExtension(exts)
     }
