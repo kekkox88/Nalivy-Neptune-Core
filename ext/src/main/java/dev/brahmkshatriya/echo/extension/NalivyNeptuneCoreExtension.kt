@@ -381,7 +381,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     private val builtInSpotifyExtension: MusicExtension by lazy {
         MusicExtension(
             Metadata("", "", ImportType.File, ExtensionType.MUSIC, BUILTIN_SPOTIFY_ID,
-                BUILTIN_SPOTIFY_NAME, "1.0.1", "", ""),
+                BUILTIN_SPOTIFY_NAME, "1.1.0", "", ""),
             Injectable<ExtensionClient>({ spotifyBridge }, emptyList())
         )
     }
@@ -440,7 +440,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         // Metadata defaults to the built-in Spotify provider (merged echo-spotify-extension).
         val metaDefault = 0
 
-        val settingsList = mutableListOf<Setting>(
+        val mainSettings = mutableListOf<Setting>(
             SettingList(
                 Localization.text("Metadata Extension"),
                 KEY_METADATA_EXT,
@@ -470,6 +470,45 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 1
             )
         )
+
+        var lastKey = KEY_STREAM_EXT
+        val suffixes = listOf("2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th")
+        for (i in suffixes.indices) {
+            val value = runCatching { settings.getString(lastKey) }.getOrNull()
+            if (value != null && value != "none") {
+                val currentKey = "${KEY_STREAM_EXT}_${i + 1}"
+                mainSettings.add(
+                    SettingList(
+                        Localization.alternative(i + 2),
+                        currentKey,
+                        Localization.text("Backup extension if the previous ones fail to find the track"),
+                        altNames,
+                        altIds,
+                        0
+                    )
+                )
+                lastKey = currentKey
+            } else {
+                break
+            }
+        }
+
+        val settingsList = mutableListOf<Setting>(
+            SettingCategory(Localization.text("Metadata and search"), "nc_search_group", mainSettings)
+        )
+
+        // Spotify settings: one labelled group per upstream section.
+        val spotifyCategories = runCatching { spotifyProvider.getSettingItems() }.getOrNull().orEmpty()
+        for (item in spotifyCategories) {
+            if (item is SettingCategory) {
+                val title = if (item.key == "spotify_group_developer")
+                    "Spotify · " + Localization.text("Diagnostics")
+                else "Spotify · " + item.title
+                settingsList.add(SettingCategory(title, item.key, item.items))
+            } else {
+                settingsList.add(item)
+            }
+        }
 
         settingsList.add(SettingCategory("Podcast", "nc_podcast_group", listOf(
             SettingSwitch(
@@ -516,30 +555,6 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             developer.add(SettingOnClick(DiagnosticLabels.text("Export diagnostic report (.txt)"), "combine_export_diagnostic_report",
                 DiagnosticLabels.text("Save the latest report in Downloads (Android 10+)")) { runDiagnosticAction(true) })
         }
-
-        var lastKey = KEY_STREAM_EXT
-        val suffixes = listOf("2nd", "3rd", "4th", "5th", "6th", "7th", "8th", "9th", "10th")
-        for (i in suffixes.indices) {
-            val value = runCatching { settings.getString(lastKey) }.getOrNull()
-            if (value != null && value != "none") {
-                val currentKey = "${KEY_STREAM_EXT}_${i + 1}"
-                settingsList.add(
-                    SettingList(
-                        Localization.alternative(i + 2),
-                        currentKey,
-                        Localization.text("Backup extension if the previous ones fail to find the track"),
-                        altNames,
-                        altIds,
-                        0
-                    )
-                )
-                lastKey = currentKey
-            } else {
-                break
-            }
-        }
-
-        runCatching { spotifyProvider.getSettingItems() }.getOrNull()?.let { settingsList.addAll(it) }
         settingsList.add(SettingCategory(developerLabel(), "combine_group_developer", developer))
         return settingsList
     }

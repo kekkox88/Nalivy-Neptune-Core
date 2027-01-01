@@ -71,6 +71,7 @@ class NeptunePodcastTest {
             setMusicExtensions(listOf(extension("spotify")))
         }
         val choice = ext.getSettingItems()
+            .flatMap { if (it is dev.brahmkshatriya.echo.common.settings.SettingCategory) it.items else listOf(it) }
             .filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingList>()
             .single { it.key == NalivyNeptuneCoreExtension.KEY_STREAM_EXT }
         assertEquals(listOf("none", NalivyNeptuneCoreExtension.CORE_AUDIO_ID, "spotify"), choice.entryValues)

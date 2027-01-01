@@ -523,6 +523,7 @@ class ExtensionUnitTest {
             val config = settings(initial)
             val combine = combine(config, "metadata" to Provider(), "audio" to Provider())
             val mode = combine.getSettingItems()
+                .flatMap { if (it is dev.brahmkshatriya.echo.common.settings.SettingCategory) it.items else listOf(it) }
                 .filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingSwitch>()
                 .single { it.key == NalivyNeptuneCoreExtension.KEY_FIRST_AVAILABLE }
             assertTrue(mode.defaultValue)
@@ -620,7 +621,9 @@ class ExtensionUnitTest {
             extension("disabled", Provider()).let { it.copy(metadata = it.metadata.copy(isEnabled = false)) },
             extension(NalivyNeptuneCoreExtension.COMBINE_ID, Provider())
         ))
-        val choices = combine.getSettingItems().filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingList>()
+        val choices = combine.getSettingItems()
+            .flatMap { if (it is dev.brahmkshatriya.echo.common.settings.SettingCategory) it.items else listOf(it) }
+            .filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingList>()
             .single { it.key == NalivyNeptuneCoreExtension.KEY_STREAM_EXT }.entryValues
         assertEquals(listOf("none", NalivyNeptuneCoreExtension.CORE_AUDIO_ID, "metadata", "audio"), choices)
         config.putString("stream_extension", "disabled")
