@@ -455,11 +455,20 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         override val initialUrl = run {
             val html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-                "<title>Nalivy Neptune Core - Login</title></head><body style=\"font-family:sans-serif;padding:24px\">" +
-                "<h2>Nalivy Neptune Core - Login</h2>" +
-                "<p>Scegli il provider per il login WebView:</p>" +
+                "<title>Nalivy Neptune Core - Login</title></head><body style=\"font-family:sans-serif;padding:24px;max-width:640px;margin:auto\">" +
+                "<h2>Nalivy Neptune Core - Accesso</h2>" +
+                "<p>Ogni provider ha una sessione indipendente. Puoi fare il login su uno, poi sull'altro: le credenziali restano salvate separatamente.</p>" +
+                "<hr/>" +
+                "<h3>1. Spotify</h3>" +
+                "<p>Apri il login Spotify in WebView. Al termine la sessione Spotify (cookie) viene salvata.</p>" +
                 "<p><a href=\"https://accounts.spotify.com/en/login?allow_password=1\">Login Spotify</a></p>" +
+                "<hr/>" +
+                "<h3>2. Deezer</h3>" +
+                "<p>Apri il login Deezer in WebView. Al termine la sessione Deezer (ARL/token) viene salvata.</p>" +
                 "<p><a href=\"https://www.deezer.com/login?redirect_type=page&amp;redirect_link=%2Faccount%2F\">Login Deezer</a></p>" +
+                "<p>In alternativa usa il modulo Deezer (email/password) nelle impostazioni di accesso.</p>" +
+                "<hr/>" +
+                "<p><small>Per uscire da un provider usa il logout nella stessa sezione. L'altro provider resta connesso.</small></p>" +
                 "</body></html>"
             ("data:text/html;charset=utf-8," + java.net.URLEncoder.encode(html, "UTF-8")).toGetRequest(
                 mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36")
@@ -672,7 +681,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             SettingSwitch(
                 Localization.text("Quality first: play FLAC from another provider"),
                 KEY_PREFER_LOSSLESS,
-                Localization.text("When the selected provider answers with lossy audio (AAC, MP3, Opus), ask the alternative providers for FLAC and play it if one has it. Off: the selected provider answer always plays."),
+                Localization.text("Quando il provider scelto risponde con audio lossy (AAC, MP3, Opus), chiede ai provider alternativi un FLAC e lo riproduce se disponibile. Disattivo: riproduce sempre la risposta del provider scelto."),
                 true
             ),
             SettingList(
@@ -745,8 +754,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
 
         settingsList.add(SettingCategory("Nalivy Core · audio", "nc_core_audio_group", listOf(
             SettingList(
-                "Motore e qualità", "engine",
-                "Nuvola Adaptive: HQ (FLAC) su Wi-Fi, lossy su dati mobili. Nuvola HQ: prima FLAC. Nuvola Lossy: solo lossy.",
+                "Motore e qualità (solo Nalivy Core audio)", "engine",
+                "Si applica solo all'audio di Nalivy Core, non a Deezer. Adaptive: FLAC su Wi-Fi, lossy su dati mobili. HQ: prima FLAC. Lossy: solo lossy.",
                 listOf(ENGINE_ADAPTIVE, ENGINE_HQ, ENGINE_LOSSY),
                 listOf(ENGINE_ADAPTIVE, ENGINE_HQ, ENGINE_LOSSY),
                 0
@@ -757,7 +766,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
                 false
             ),
             SettingSwitch("Cache canzoni", "cacheSongs", "Riutilizza l'indirizzo audio già trovato per una canzone per alcuni minuti.", true),
-            SettingSwitch("First Available", "firstAvailable", "Chiede una fonte di riserva solo se serve: nessuna ricerca parallela (i fallback Tido partono solo se la prima richiesta non trova nulla).", true),
+            SettingSwitch("First Available", "firstAvailable", "Chiede una fonte di riserva solo se serve. Nessuna ricerca parallela: i fallback partono solo se la prima richiesta non trova nulla.", true),
             // Sources are always all active: their toggles are hidden.
             SettingSwitch("Log debug", "debugLogs", "Scrive righe diagnostiche extra nel log.", false)
         )))

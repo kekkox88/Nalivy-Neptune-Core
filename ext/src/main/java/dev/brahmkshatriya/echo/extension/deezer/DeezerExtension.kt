@@ -159,7 +159,7 @@ open class DeezerExtension : HomeFeedClient, TrackClient, LikeClient, RadioClien
                     SettingSwitch(
                         "Use HiFi FLAC",
                         "flac_24",
-                        "Use HiFi FLAC when available(Up to 24 Bit / 192 kHz)",
+                        "Usa FLAC HiFi quando disponibile (fino a 24 bit / 192 kHz). Attivo: il provider Deezer espone FLAC tra le qualità disponibili. La scelta finale dipende anche dalla qualità stream di Echo.",
                         true
                     ),
                     SettingSlider(
