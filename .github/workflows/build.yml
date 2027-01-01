@@ -56,10 +56,10 @@ jobs:
           EXTRA=""
           NOTES="Nalivy Neptune Core ${VERSION}
 
-- Built-in Spotify metadata (merged from echo-spotify-extension): search, Home, Library, albums, artists, playlists, save/like/follow, lyrics and optional Spotify login
-- Nalivy Core audio provider: Deezer, Arcod, Stash Tidal, Tido, NetEase, JioSaavn, YouTube Music
-- Quality-first matching and Parallel/Priority modes
-- RSS podcasts with follow, favorites and episode queue"
+          - Built-in Spotify metadata (merged from echo-spotify-extension): search, Home, Library, albums, artists, playlists, save/like/follow, lyrics and optional Spotify login
+          - Nalivy Core audio provider: Deezer, Arcod, Stash Tidal, Tido, NetEase, JioSaavn, YouTube Music
+          - Quality-first matching and Parallel/Priority modes
+          - RSS podcasts with follow, favorites and episode queue"
           case "$TAG" in
             *-test*)
               EXTRA="--prerelease"
