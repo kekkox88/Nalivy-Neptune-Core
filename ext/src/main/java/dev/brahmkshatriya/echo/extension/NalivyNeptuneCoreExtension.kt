@@ -583,11 +583,14 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
             runCatching { settings.getStringSet(KEY_METADATA_EXT) }.getOrNull()
         } else null
         val choice = selectedValue ?: setValues?.firstOrNull()
-        if (choice == BUILTIN_SPOTIFY_ID || (selectedValue == null && setValues.isNullOrEmpty())) {
-            return builtInSpotifyExtension
-        }
+        if (choice == BUILTIN_SPOTIFY_ID) return builtInSpotifyExtension
         val exts = awaitExtensions()
         if (choice == "none") return null
+        if (selectedValue == null && setValues.isNullOrEmpty()) {
+            // No explicit choice: use an installed metadata extension when there is one,
+            // otherwise the built-in Spotify provider.
+            return defaultMetadataExtension(exts) ?: builtInSpotifyExtension
+        }
         if (exts.isEmpty()) return null
         exts.find { it.id == choice || it.name == choice }?.let { return it }
         val index = choice?.toIntOrNull()
