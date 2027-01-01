@@ -94,7 +94,7 @@ import java.util.logging.Logger
 
 open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider,
     GlobalSettingsProvider, NetworkConnectionProvider, MessageFlowProvider,
-    LoginClient.WebView, LyricsClient,
+    LoginClient.WebView, LoginClient.CustomInput, LyricsClient,
     HomeFeedClient, SearchFeedClient, TrackClient,
     AlbumClient, ArtistClient, PlaylistClient, PlaylistEditClient,
     SaveClient, LikeClient, ShareClient, FollowClient, HideClient, RadioClient,
@@ -413,12 +413,26 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         spotifyProvider.setMessageFlow(messageFlow)
     }
 
-    override val webViewRequest: WebViewRequest.Cookie<List<User>>
-        get() = spotifyProvider.webViewRequest
+    private fun isDeezerMetadataSelected(): Boolean {
+        val selected = runCatching { settings.getString(KEY_METADATA_EXT) }.getOrNull()
+        return selected == BUILTIN_DEEZER_ID
+    }
 
-    override fun setLoginUser(user: User?) = spotifyProvider.setLoginUser(user)
+    override val webViewRequest: WebViewRequest<List<User>>
+        get() = if (isDeezerMetadataSelected()) deezerProvider.webViewRequest else spotifyProvider.webViewRequest
 
-    override suspend fun getCurrentUser(): User? = spotifyProvider.getCurrentUser()
+    override fun setLoginUser(user: User?) {
+        if (isDeezerMetadataSelected()) deezerProvider.setLoginUser(user) else spotifyProvider.setLoginUser(user)
+    }
+
+    override suspend fun getCurrentUser(): User? =
+        if (isDeezerMetadataSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
+
+    override val forms: List<LoginClient.Form>
+        get() = if (isDeezerMetadataSelected()) deezerProvider.forms else emptyList()
+
+    override suspend fun onLogin(key: String, data: Map<String, String?>): List<User> =
+        if (isDeezerMetadataSelected()) deezerProvider.onLogin(key, data) else emptyList()
 
     override suspend fun searchTrackLyrics(clientId: String, track: Track): Feed<Lyrics> =
         spotifyProvider.searchTrackLyrics(clientId, track)
@@ -456,8 +470,8 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
 
         // The metadata provider can also be used as an audio provider.
         // The built-in Nalivy Core audio provider is always available.
-        val altIds = listOf("none", CORE_AUDIO_ID) + extIds
-        val altNames = listOf(Localization.text("None"), CORE_AUDIO_NAME) + extNames
+        val altIds = listOf("none", CORE_AUDIO_ID, BUILTIN_DEEZER_ID) + extIds
+        val altNames = listOf(Localization.text("None"), CORE_AUDIO_NAME, BUILTIN_DEEZER_NAME) + extNames
         val metaIds = listOf(BUILTIN_SPOTIFY_ID, BUILTIN_DEEZER_ID, "none") + extIds
         val metaNames = listOf(BUILTIN_SPOTIFY_NAME, BUILTIN_DEEZER_NAME, Localization.text("None")) + extNames
         // Metadata defaults to the built-in Spotify provider (merged echo-spotify-extension).
@@ -654,12 +668,13 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         // The metadata provider is allowed here when the user selected it for audio.
         // Nalivy Core audio is built in: with no explicit choice it is the default provider.
         val exts = awaitExtensions()
-        val all = listOf(coreAudioExtension) + exts
+        val all = listOf(coreAudioExtension, builtInDeezerExtension) + exts
         val result = mutableListOf<MusicExtension>()
 
         fun findExt(id: String?): MusicExtension? {
             if (id == null || id == "none") return null
             if (id == CORE_AUDIO_ID || id == CORE_AUDIO_NAME) return coreAudioExtension
+            if (id == BUILTIN_DEEZER_ID || id == BUILTIN_DEEZER_NAME) return builtInDeezerExtension
             return exts.find { it.id == id || it.name == id }
         }
 
