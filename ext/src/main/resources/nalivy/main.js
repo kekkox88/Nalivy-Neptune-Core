@@ -13,9 +13,9 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.58';
+var NC_VERSION = '1.3.59';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
-var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0 };
+var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0, rateLimited: 0, retryAfter: 0, lyrics: 0, lyricsHit: 0 };
 // Start time of the current audio-source call: a prefetched lane search is valid only in that call.
 var NC_CALL_START = 0;
 var NC_DEV_WRITE = function (message) {
@@ -543,8 +543,10 @@ function jioRows(data){
 var jioRejectReason=null;
 function jget(url,ms,headers,out){
  try{
+  if(typeof NC_RATE!=='undefined'&&!NC_RATE.allow(url)){out.status=0;out.rateLimited=true;return null;}
   var r=myspoti.http.request({url:url,method:'GET',headers:headers||{},timeout:ms});
   out.status=Number(r&&r.status)||0;
+  if(typeof NC_RATE!=='undefined')NC_RATE.observe(url,out.status,r&&r.headers);
   if(out.status===429||out.status===503){
    var headersOut=r.headers||{},retry='';
    Object.keys(headersOut).forEach(function(k){if(k.toLowerCase()==='retry-after')retry=String(headersOut[k]);});
@@ -751,7 +753,9 @@ var NETEASE_FAST = (function () {
   }
   function request(url, ms, outcome) {
     try {
+      if (typeof NC_RATE !== 'undefined' && !NC_RATE.allow(url)) { if (outcome) { outcome.status = 0; outcome.kind = 'rate-limited'; } return null; }
       var r = myspoti.http.request({url:url,method:'GET',headers:{'Accept':'application/json'},timeout:ms});
+      if (typeof NC_RATE !== 'undefined') NC_RATE.observe(url, Number(r && (r.status || r.statusCode)) || 0, r && r.headers);
       if(outcome){outcome.status=Number(r&&(r.status||r.statusCode))||0;outcome.kind=outcome.status>=400?'http':!r||r.error||r.ok===false?'transport':'response';outcome.retryAfterMs=neteaseRetryAfter(r);if(typeof SOURCE_MANAGER!=='undefined'&&SOURCE_MANAGER.diagnostic&&outcome.kind!=='response')outcome.diagnostic=SOURCE_MANAGER.diagnostic(outcome.status>=400?'HTTP_'+outcome.status:String(r&&r.error||''));}
       if (!r || r.error || r.ok === false || Number(r.status || r.statusCode || 0) >= 400) return null;
       var v = r.body;
@@ -3075,6 +3079,73 @@ function missMark(key, id) {
     myspoti.storage.set(key, out);
   } catch (ignored) {}
 }
+// Per-minute request budget and Retry-After honour. Every lane HTTP call passes here
+// (request helpers, Meting, NetEase, JioSaavn, pre-search batch, warm-up). A host over
+// the minute budget, or one that sent Retry-After on 429/503, is left alone until the
+// window resets or the header time passes. Bounded memory, no persistence, no secrets.
+var NC_RATE = (function () {
+  var WINDOW = 60000, HOST_MAX = 45, GLOBAL_MAX = 120, RETRY_MIN = 5000, RETRY_MAX = 900000;
+  var hits = [], blocked = {};
+  var counters = { requests: 0, limited: 0, retryAfter: 0 };
+  function hostOf(url) {
+    var m = /^https?:\/\/([^\/?#]+)/i.exec(String(url || ''));
+    return m ? m[1].toLowerCase() : '';
+  }
+  function prune(now) {
+    while (hits.length && hits[0] + WINDOW <= now) hits.shift();
+  }
+  function retryMs(headers, now) {
+    if (!headers || typeof headers !== 'object') return 0;
+    var raw = null;
+    Object.keys(headers).forEach(function (k) { if (k.toLowerCase() === 'retry-after' && raw == null) raw = String(headers[k] == null ? '' : headers[k]); });
+    if (raw == null || !raw.trim()) return 0;
+    var ms = /^\d+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw) * 1000 : Date.parse(raw) - now;
+    if (!isFinite(ms) || ms <= 0) return 0;
+    return Math.min(RETRY_MAX, Math.max(RETRY_MIN, Math.round(ms)));
+  }
+  function waitMs(url) {
+    var now = Date.now(), host = hostOf(url);
+    if (blocked[host] && blocked[host] > now) return blocked[host] - now;
+    prune(now);
+    var hostCount = 0, hostFirst = 0;
+    for (var i = 0; i < hits.length; i++) {
+      if (hits[i].host === host) { if (!hostCount) hostFirst = hits[i].at; hostCount++; }
+    }
+    if (hostCount >= HOST_MAX) return hostFirst + WINDOW - now;
+    if (hits.length >= GLOBAL_MAX) return hits[0].at + WINDOW - now;
+    return 0;
+  }
+  function allow(url) {
+    var wait = waitMs(url);
+    if (wait > 0) {
+      counters.limited++;
+      try { if (typeof NC_COUNTERS !== 'undefined') NC_COUNTERS.rateLimited++; } catch (ignored) {}
+      return false;
+    }
+    hits.push({ at: Date.now(), host: hostOf(url) });
+    counters.requests++;
+    return true;
+  }
+  function observe(url, status, headers) {
+    var st = Number(status) || 0;
+    if (st !== 429 && st !== 503) return 0;
+    var ms = retryMs(headers, Date.now());
+    if (!ms) ms = st === 429 ? 30000 : RETRY_MIN;
+    var host = hostOf(url);
+    blocked[host] = Math.max(blocked[host] || 0, Date.now() + ms);
+    counters.retryAfter++;
+    try { if (typeof NC_COUNTERS !== 'undefined') NC_COUNTERS.retryAfter++; } catch (ignored) {}
+    return ms;
+  }
+  function snapshot() {
+    prune(Date.now());
+    var now = Date.now(), blockedHosts = 0;
+    Object.keys(blocked).forEach(function (h) { if (blocked[h] > now) blockedHosts++; });
+    return { requests: counters.requests, inWindow: hits.length, limited: counters.limited, retryAfter: counters.retryAfter, blockedHosts: blockedHosts, hostMax: HOST_MAX, globalMax: GLOBAL_MAX };
+  }
+  function reset() { hits = []; blocked = {}; counters = { requests: 0, limited: 0, retryAfter: 0 }; }
+  return { allow: allow, observe: observe, waitMs: waitMs, retryMs: retryMs, snapshot: snapshot, reset: reset };
+})();
 var NC_BRIDGES = (function () {
   'use strict';
   var TIDO_HQ = { base: 'https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', bases: ['https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', 'https://tido.tido.tido.rickyaddons.dpdns.org/5d40e883b0714686b8b84956027284f2'], provider: 'Tido', tiers: ['HIRES', 'LOSSLESS'], lossy: false };
@@ -3174,12 +3245,90 @@ var NC_BRIDGES = (function () {
     var left = deadline - Date.now();
     if (left < 700) return null;
     var timeout = Math.max(700, Math.floor(Math.min(maxMs || 5000, left - 200)));
+    if (typeof NC_RATE !== 'undefined' && !NC_RATE.allow(url)) return null;
     try {
-      return myspoti.http.get(url, {
+      var r = myspoti.http.get(url, {
         timeout: timeout,
         headers: Object.assign({ 'User-Agent': UA }, headers || {})
       });
+      if (r && typeof NC_RATE !== 'undefined') NC_RATE.observe(url, Number(r.status) || 0, r.headers);
+      return r;
     } catch (e) { return null; }
+  }
+  // ── Smart Deezer pool: round-robin over the manifest tokens, dead tokens blacklisted ──
+  // Each call starts from a different token (pool rotation). The last good token is kept
+  // as the second try, and at most DEEZER_MAX_TRIES tokens are asked in one call.
+  // A dead token (401/403/404/410 or a 200 without a valid catalogue) goes to a persisted
+  // blacklist for 24 h and is skipped. 429/5xx only cool it down for a short time.
+  var DZ_STORE = 'nc_deezer_pool_v1', DZ_DEAD_MS = 24 * 60 * 60 * 1000, DZ_MAX_TRIES = 3;
+  var dzPool = null;
+  function dzPoolLoad() {
+    if (dzPool) return;
+    dzPool = { cursor: 0, good: '', dead: {} };
+    try {
+      var v = myspoti.storage.get(DZ_STORE), now = Date.now();
+      if (v && typeof v === 'object' && Object.prototype.toString.call(v) !== '[object Array]') {
+        dzPool.cursor = Number(v.cursor) % Math.max(1, DEEZER_BASES.length) || 0;
+        dzPool.good = typeof v.good === 'string' ? v.good : '';
+        if (v.dead && typeof v.dead === 'object') {
+          Object.keys(v.dead).forEach(function (b) { var until = Number(v.dead[b]); if (until > now && until <= now + DZ_DEAD_MS) dzPool.dead[b] = until; });
+        }
+      }
+    } catch (ignored) {}
+  }
+  function dzPoolSave() {
+    try { myspoti.storage.set(DZ_STORE, dzPool); } catch (ignored) {}
+  }
+  function dzAlive(base) {
+    dzPoolLoad();
+    var now = Date.now();
+    if (dzPool.dead[base] > now) return false;
+    return !cooled('deezer:' + base);
+  }
+  // Ordered candidate tokens. advance=true moves the cursor so the next call asks a different one.
+  function dzPoolOrder(cfgBases, advance) {
+    dzPoolLoad();
+    var all = (cfgBases && cfgBases.length) ? cfgBases : DEEZER_BASES;
+    var now = Date.now();
+    var alive = all.filter(function (b) { return !(dzPool.dead[b] > now); });
+    if (!alive.length) {
+      // Every token blacklisted: drop the blacklist and try the freed pool again.
+      dzPool.dead = {};
+      dzPoolSave();
+      alive = all.slice();
+    }
+    var start = ((Number(dzPool.cursor) || 0) % all.length + all.length) % all.length;
+    var ordered = [];
+    for (var step = 0; step < all.length; step++) {
+      var b = all[(start + step) % all.length];
+      if (alive.indexOf(b) >= 0 && ordered.indexOf(b) < 0) ordered.push(b);
+    }
+    var good = dzPool.good;
+    if (good && alive.indexOf(good) >= 0 && ordered[0] !== good) {
+      ordered = [ordered[0], good].concat(ordered.filter(function (b) { return b !== ordered[0] && b !== good; }));
+    }
+    if (advance && ordered.length) {
+      dzPool.cursor = (all.indexOf(ordered[0]) + 1) % all.length;
+      dzPoolSave();
+    }
+    return ordered;
+  }
+  function dzMarkDead(base) {
+    dzPoolLoad();
+    dzPool.dead[base] = Date.now() + DZ_DEAD_MS;
+    if (dzPool.good === base) dzPool.good = '';
+    dzPoolSave();
+    try { myspoti.log('[NC-DEEZER] token=blacklist ttl_ms=' + DZ_DEAD_MS); } catch (ignored) {}
+  }
+  function dzMarkGood(base) {
+    dzPoolLoad();
+    if (dzPool.good !== base) { dzPool.good = base; dzPoolSave(); }
+  }
+  function dzPoolSnapshot() {
+    dzPoolLoad();
+    var now = Date.now(), dead = 0;
+    DEEZER_BASES.forEach(function (b) { if (dzPool.dead[b] > now) dead++; });
+    return { total: DEEZER_BASES.length, blacklisted: dead, lastGood: !!dzPool.good, cursor: dzPool.cursor };
   }
   // Short-lived per-call answers from the parallel pre-search batch (http.all), keyed by URL.
   // httpJson takes one once; a stale entry is ignored.
@@ -3370,9 +3519,8 @@ var NC_BRIDGES = (function () {
       var q = queryOf(track);
       if (lane === 'deezer-hq' || lane === 'deezer-lossy') {
         var dcfg = lane === 'deezer-hq' ? DEEZER_HQ : DEEZER_LOSSY;
-        var dbases = (dcfg.bases && dcfg.bases.length) ? dcfg.bases : DEEZER_BASES;
+        var dbases = dzPoolOrder(dcfg.bases, false);
         for (var di = 0; di < dbases.length; di++) {
-          if (cooled('deezer:' + dbases[di])) continue;
           return dbases[di] + '/search?' + query({ q: q || clean(track.isrc) });
         }
         return '';
@@ -3414,6 +3562,8 @@ var NC_BRIDGES = (function () {
         if (u && !asks.some(function (a) { return a.url === u; })) asks.push({ lane: lanes[i], url: u });
       }
       if (asks.length < 2) return;
+      asks = asks.filter(function (a) { return typeof NC_RATE === 'undefined' || NC_RATE.allow(a.url); });
+      if (asks.length < 2) return;
       var left = deadline - Date.now();
       var timeout = Math.max(1400, Math.min(2400, left - 1200));
       var answers = myspoti.http.all(asks.map(function (a) {
@@ -3422,6 +3572,7 @@ var NC_BRIDGES = (function () {
       var stored = [];
       for (var j = 0; j < asks.length; j++) {
         var r = answers[j];
+        if (r && typeof NC_RATE !== 'undefined') NC_RATE.observe(asks[j].url, Number(r.status) || 0, r.headers);
         var data = null;
         try { if (r && r.ok) data = r.json(); } catch (ignored) {}
         lanePrefetch[asks[j].url] = { at: Date.now(), res: { data: data, status: r ? r.status : 0, headers: r ? r.headers : null } };
@@ -3448,25 +3599,38 @@ var NC_BRIDGES = (function () {
     var dzStart = Date.now();
     var q = queryOf(track);
     if (!q && !clean(track.isrc)) return null;
-    var bases = (cfg.bases && cfg.bases.length) ? cfg.bases : DEEZER_BASES;
-    for (var bi = 0; bi < bases.length && deadline - Date.now() > 900; bi++) {
+    // Smart Deezer: pool rotation (a different token starts each call), last good token as
+    // second try, at most 3 tokens per call, dead tokens blacklisted for 24 h.
+    var bases = dzPoolOrder(cfg.bases, true);
+    var tried = 0;
+    for (var bi = 0; bi < bases.length && tried < DZ_MAX_TRIES && deadline - Date.now() > 900; bi++) {
       var base = bases[bi];
       var bkey = 'deezer:' + base;
       if (cooled(bkey)) continue;
+      tried++;
       var search = httpJson(base + '/search?' + query({ q: q || clean(track.isrc) }), deadline, null, 2500);
       if (!search.data || !search.data.tracks) {
         var st = Number(search.status) || 0;
-        if (st === 401 || st === 403 || st === 429 || st >= 500 || st === 0) {
+        if (st === 401 || st === 403 || st === 404 || st === 410) {
+          dzMarkDead(base);
+        } else if (st === 429) {
+          coolDown(bkey, coolAfter(429, search));
+        } else if (st >= 500 || st === 0) {
           coolDown(bkey, coolAfter(st, search, 300000));
+        } else {
+          // 200 with no valid catalogue: treat the token endpoint as dead.
+          dzMarkDead(base);
         }
         continue;
       }
       var matches = pick(track, search.data.tracks);
-      for (var m = 0; m < matches.length && m < 3 && deadline - Date.now() > 900; m++) {
+      var tokenDead = false;
+      for (var m = 0; m < matches.length && m < 3 && deadline - Date.now() > 900 && !tokenDead; m++) {
         for (var ti = 0; ti < cfg.tiers.length && deadline - Date.now() > 900; ti++) {
           var stream = httpJson(base + '/stream/' + encodeURIComponent(matches[m].item.id) + '?' + query({ quality: cfg.tiers[ti] }), deadline, null, 3000);
-          if (stream.status === 429) { coolDown(bkey, coolAfter(429, stream)); break; }
-          if (stream.status === 401 || stream.status === 403 || stream.status >= 500 || stream.status === 0) { coolDown(bkey, coolAfter(stream.status, stream, 300000)); break; }
+          if (stream.status === 429) { coolDown(bkey, coolAfter(429, stream)); tokenDead = true; break; }
+          if (stream.status === 401 || stream.status === 403 || stream.status === 404 || stream.status === 410) { dzMarkDead(base); tokenDead = true; break; }
+          if (stream.status >= 500 || stream.status === 0) { coolDown(bkey, coolAfter(stream.status, stream, 300000)); tokenDead = true; break; }
           var d = stream.data;
           if (!d || !d.url) continue;
           if (d.encrypted === true) continue;
@@ -3480,14 +3644,25 @@ var NC_BRIDGES = (function () {
           if (codec === 'm4a' || codec === 'mp4') codec = 'aac';
           if (codec !== 'flac' && codec !== 'mp3' && codec !== 'aac') continue;
           if (lossy ? codec === 'flac' : codec !== 'flac') continue;
+          // Light range probe on the direct stream: 64 bytes, FLAC magic and STREAMINFO length.
+          // A dead or preview stream is refused here, before the player sees it.
+          var probe = probeFile(url, track, deadline);
+          if (!probe) {
+            try { myspoti.log('[NC-DEEZER] probe=reject quality=' + cfg.tiers[ti]); } catch (ignored) {}
+            continue;
+          }
+          if (probe.codec && probe.codec !== codec) continue;
           var out = { url: url, codec: codec, format: codec, provider: cfg.provider, isrcMatched: matches[m].isrcMatched === true };
           var depth = Number(d.bitDepth || 0), rate = Number(d.sampleRate || 0);
           if (depth >= 8 && depth <= 32 && codec === 'flac') out.bitDepth = Math.round(depth);
           if (rate >= 8000 && rate <= 768000) out.sampleRate = Math.round(rate);
+          if (codec === 'flac' && probe.bitDepth) out.bitDepth = Math.round(probe.bitDepth);
+          if (codec === 'flac' && probe.sampleRate) out.sampleRate = Math.round(probe.sampleRate);
           var exp = Number(d.expiresAt || 0) > 0 ? Number(d.expiresAt) - Date.now() - 15000 : 300000;
           out.expiresInMs = Math.max(0, Math.min(600000, Math.round(exp)));
           var dur = Number(track.durationMs || 0);
           if (dur > 0) out.durationMs = Math.round(dur);
+          dzMarkGood(base);
           saveRec(track, out);
           try { myspoti.log('[NC-DEEZER] result=found quality=' + cfg.tiers[ti] + ' ms=' + (Date.now() - dzStart)); } catch (ignored) {}
           return out;
@@ -3634,29 +3809,37 @@ var NC_BRIDGES = (function () {
     }
     var plan = metingPlan(br);
     var urls = plan.map(function (b) { return metingUrl(id, b); });
-    var answers = [];
+    var answers = new Array(urls.length);
     var left = deadline - Date.now();
     if (left < 1500) return null;
     var laneMs = Math.max(1500, Math.min(2200, Math.floor(left / 2)));
+    var allowed = urls.map(function (u) { return typeof NC_RATE === 'undefined' || NC_RATE.allow(u); });
+    var anyAllowed = false;
+    for (var ai = 0; ai < allowed.length; ai++) if (allowed[ai]) anyAllowed = true;
+    if (!anyAllowed) return null;
     if (hasFeature('http.all') && typeof myspoti.http.all === 'function') {
       try {
-        answers = myspoti.http.all(urls.map(function (u) {
-          return { url: u, headers: { 'User-Agent': UA, 'Accept': '*/*' }, timeout: laneMs };
-        }));
-      } catch (e) { answers = []; }
+        var batch = [], idx = [];
+        urls.forEach(function (u, i) { if (allowed[i]) { idx.push(i); batch.push({ url: u, headers: { 'User-Agent': UA, 'Accept': '*/*' }, timeout: laneMs }); } });
+        var got = myspoti.http.all(batch) || [];
+        for (var gi = 0; gi < idx.length; gi++) answers[idx[gi]] = got[gi] || null;
+      } catch (e) { answers = new Array(urls.length); }
     }
-    if (!answers || !answers.length) {
+    if (!answers.some(Boolean)) {
       for (var z = 0; z < urls.length; z++) {
+        if (!allowed[z]) continue;
         if (deadline - Date.now() < 800) break;
-        try { answers.push(myspoti.http.get(urls[z], { timeout: laneMs, headers: { 'User-Agent': UA, 'Accept': '*/*' } })); }
-        catch (e2) { answers.push(null); }
+        try { answers[z] = myspoti.http.get(urls[z], { timeout: laneMs, headers: { 'User-Agent': UA, 'Accept': '*/*' } }); }
+        catch (e2) { answers[z] = null; }
       }
     }
     var list = [];
-    for (var j = 0; j < answers.length; j++) {
-      var loc = locationOf(answers[j]);
+    for (var j = 0; j < urls.length; j++) {
+      var ans = answers[j];
+      if (ans && typeof NC_RATE !== 'undefined') NC_RATE.observe(urls[j], Number(ans.status) || 0, ans.headers);
+      var loc = locationOf(ans);
       if (loc) list.push({ url: loc, br: plan[j] });
-      else if (answers[j] && answers[j].ok && /audio\//i.test(hdr(answers[j], 'content-type'))) list.push({ url: urls[j], br: plan[j] });
+      else if (ans && ans.ok && /audio\//i.test(hdr(ans, 'content-type'))) list.push({ url: urls[j], br: plan[j] });
     }
     if (!list.length) {
       // All Meting answers without network (timeout / 0 / 5xx): rest Meting for two minutes.
@@ -3884,6 +4067,13 @@ var NC_BRIDGES = (function () {
     if (!lossy && !gdHeld()) {
       add('gd', '', GD_BASE + '?' + query({ types: 'search', source: 'netease', name: q, count: 10, pages: 1 }), null, 3000);
     }
+    if (typeof NC_RATE !== 'undefined') {
+      var keepReq = [], keepMeta = [];
+      for (var ri = 0; ri < reqs.length; ri++) {
+        if (NC_RATE.allow(reqs[ri].url)) { keepReq.push(reqs[ri]); keepMeta.push(meta[ri]); }
+      }
+      reqs = keepReq; meta = keepMeta;
+    }
     if (reqs.length < 2) return null;
     var answers;
     try { answers = myspoti.http.all(reqs); } catch (e) { return null; }
@@ -3900,6 +4090,7 @@ var NC_BRIDGES = (function () {
     var out = {};
     for (var j = 0; j < meta.length; j++) {
       var m = meta[j], ans = answers[j];
+      if (ans && typeof NC_RATE !== 'undefined') NC_RATE.observe(reqs[j].url, Number(ans.status) || 0, ans.headers);
       if (m.kind === 'ne') out.ne = jsonOf(ans);
       else if (m.kind === 'gd') {
         var gst = Number(ans && ans.status) || 0;
@@ -3973,7 +4164,22 @@ var NC_BRIDGES = (function () {
               if (stream.status === 429) { coolDown(bkey, coolAfter(429, stream)); return null; }
               if (!stream.data) continue;
               var media = mediaFrom(cfg.provider, stream.data, matches[m], track);
-              if (media) return media;
+              if (!media) continue;
+              // Light range probe on the direct Tido stream (64 bytes, FLAC magic, length guard).
+              if (deadline - Date.now() < 900) continue;
+              var tprobe = probeFile(media.url, track, deadline);
+              if (!tprobe) {
+                try { myspoti.log('[NC-TIDO] probe=reject codec=' + media.codec); } catch (ignored) {}
+                continue;
+              }
+              if (!lossy && (media.codec !== 'flac' || tprobe.codec !== 'flac')) continue;
+              if (lossy && (media.codec === 'flac' || tprobe.codec === 'flac')) continue;
+              if (tprobe.codec && tprobe.codec !== media.codec) continue;
+              if (media.codec === 'flac') {
+                if (tprobe.bitDepth) media.bitDepth = Math.round(tprobe.bitDepth);
+                if (tprobe.sampleRate) media.sampleRate = Math.round(tprobe.sampleRate);
+              }
+              return media;
             }
           }
         }
@@ -4144,6 +4350,14 @@ var NC_BRIDGES = (function () {
     if (flags.netease) add('netease', NE_SEARCH + '?' + query({ s: 'warmup', type: 1, limit: 1, offset: 0 }), 2000);
     if (flags.neptune) add('neptune', NEPTUNE_CATALOG, 2000);
     if (!reqs.length) return { log: 'skip no-sources', slow: [], coldStart: true };
+    if (typeof NC_RATE !== 'undefined') {
+      var keepW = [], keepK = [];
+      for (var wi = 0; wi < reqs.length; wi++) {
+        if (NC_RATE.allow(reqs[wi].url)) { keepW.push(reqs[wi]); keepK.push(kinds[wi]); }
+      }
+      reqs = keepW; kinds = keepK;
+      if (!reqs.length) return { log: 'skip rate-limit', slow: [], coldStart: true };
+    }
     var answers = [];
     try {
       if (reqs.length === 1) {
@@ -4157,6 +4371,7 @@ var NC_BRIDGES = (function () {
     var statusByKind = {};
     for (var i = 0; i < kinds.length; i++) {
       var kind = kinds[i], r = answers[i], st = Number(r && (r.status || r.statusCode)) || 0;
+      if (r && typeof NC_RATE !== 'undefined') NC_RATE.observe(reqs[i].url, st, r.headers);
       var ok = !!(r && !r.error && r.ok !== false && st >= 200 && st < 400);
       statusByKind[kind] = { ok: ok, st: st, r: r };
       rows.push(kind + '=' + (ok ? String(st) : (st ? 'http' + st : 'timeout')));
@@ -4269,6 +4484,14 @@ var NC_BRIDGES = (function () {
         out.expiresInMs = at > 0 ? Math.max(0, Math.min(600000, Math.round(at * 1000 - Date.now() - 15000))) : 300000;
         var dur = Number(track && track.durationMs || 0);
         if (dur > 0) out.durationMs = Math.round(dur);
+        // Light range probe on the direct Arcod stream: require real FLAC bytes.
+        var aprobe = probeFile(url, track, deadline);
+        if (!aprobe || aprobe.codec !== 'flac') {
+          try { myspoti.log('[NC-ARCOD] probe=reject quality=' + quality); } catch (ignored) {}
+          continue;
+        }
+        if (aprobe.bitDepth) out.bitDepth = Math.round(aprobe.bitDepth);
+        if (aprobe.sampleRate) out.sampleRate = Math.round(aprobe.sampleRate);
         try { myspoti.log('[NC-ARCOD] result=found quality=' + quality + ' ms=' + (Date.now() - arcodStart)); } catch (ignored) {}
         return out;
       }
@@ -4277,7 +4500,69 @@ var NC_BRIDGES = (function () {
     return null;
   }
 
+  // ── Lyrics (NetEase): search the catalogue, then fetch the LRC of the best match ──
+  // Output follows the host's `lyrics` hook: { provider, synced, lines:[{time,text}] }
+  // or { provider, plain }. Synced lines win; plain text is used when no timestamps exist.
+  function lrcParse(lrc) {
+    var out = [], plain = [], seen = {};
+    String(lrc || '').split(/\r?\n/).forEach(function (row) {
+      var line = row, times = [], m;
+      var tag = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
+      while ((m = tag.exec(line))) {
+        var ms = Number(m[1]) * 60000 + Number(m[2]) * 1000;
+        if (m[3]) ms += Number(m[3]) * (m[3].length === 2 ? 10 : (m[3].length === 1 ? 100 : 1));
+        times.push(ms);
+        line = line.slice(m[0].length);
+      }
+      line = fixText(line).replace(/\s+/g, ' ').trim();
+      if (!times.length) {
+        if (/^\[(?:ar|ti|al|by|offset|length|re|ve|au|tool|kana|language)\s*:/i.test(row.trim())) return;
+        if (line) plain.push(line);
+        return;
+      }
+      if (!line) return;
+      for (var i = 0; i < times.length; i++) {
+        var key = times[i] + '|' + line;
+        if (seen[key]) continue;
+        seen[key] = 1;
+        out.push({ time: times[i], text: line.slice(0, 500) });
+      }
+    });
+    out.sort(function (a, b) { return a.time - b.time; });
+    return { lines: out.slice(0, 3000), plain: plain.slice(0, 3000) };
+  }
+  function lyrics(track, deadline) {
+    if (!track || !track.title) return null;
+    deadline = Number(deadline) || (Date.now() + 6000);
+    try { if (typeof NC_COUNTERS !== 'undefined') NC_COUNTERS.lyrics++; } catch (ignored) {}
+    if (deadline - Date.now() < 1200) return null;
+    var q = queryOf(track);
+    if (!q) return null;
+    var search = httpJson(NE_SEARCH + '?' + query({ s: q, type: 1, limit: 5, offset: 0 }), deadline, { 'Referer': 'https://music.163.com/' }, 3500);
+    var songs = search.data && search.data.result && search.data.result.songs;
+    if (!songs || !songs.length) return null;
+    var best = pickNe(songs, track);
+    if (!best || !/^\d{1,24}$/.test(String(best.id))) return null;
+    if (deadline - Date.now() < 700) return null;
+    var ly = httpJson('https://music.163.com/api/song/lyric?' + query({ id: String(best.id), lv: 1, kv: 1, tv: -1 }), deadline, { 'Referer': 'https://music.163.com/' }, 3500);
+    var data = ly.data;
+    if (!data) return null;
+    var parsed = lrcParse(data.lrc && data.lrc.lyric);
+    if (parsed.lines.length) {
+      try { if (typeof NC_COUNTERS !== 'undefined') NC_COUNTERS.lyricsHit++; } catch (ignored) {}
+      return { provider: 'NetEase', synced: true, lines: parsed.lines };
+    }
+    var plainText = parsed.plain.join('\n').trim();
+    if (plainText) {
+      try { if (typeof NC_COUNTERS !== 'undefined') NC_COUNTERS.lyricsHit++; } catch (ignored) {}
+      return { provider: 'NetEase', plain: plainText.slice(0, 20000) };
+    }
+    return null;
+  }
+
   return {
+    lyrics: function (track, deadline) { return lyrics(track, deadline); },
+    deezerPool: dzPoolSnapshot,
     neptune: function (track, deadline) { return resolveNeptune(track, deadline); },
     arcodHq: function (track, deadline) { return resolveArcod(track, deadline); },
     deezerHq: function (track, deadline) { return resolveDeezer(DEEZER_HQ, track, deadline); },
@@ -4959,6 +5244,39 @@ var NC_BRIDGES = (function () {
       } catch (ignored) { return null; }
     });
   } catch (ignored) {}
+  // Optional hook (hosts that grant lyrics.provide): synced lyrics from NetEase.
+  try {
+    myspoti.provide('lyrics', function (track) {
+      try {
+        if (!settingOn('enable_netease', true)) return null;
+        if (!track || !track.title) return null;
+        var budget = Number(track && track._nalivyLyricsBudgetMs);
+        var wait = isFinite(budget) && budget > 500 ? Math.min(7000, budget) : 6000;
+        return NC_BRIDGES.lyrics(track, Date.now() + wait);
+      } catch (ignored) { return null; }
+    });
+  } catch (ignored) {}
+  // Optional hook (hosts that grant search.provide): a small status card under search
+  // results with the active lane order, the counters, the Deezer pool and the rate budget.
+  try {
+    myspoti.provide('search', function (payload) {
+      try {
+        var engine = NC_ENGINES.current();
+        var order = NC_LANE_RANK.order(engine.order).filter(laneEnabled);
+        var rate = NC_RATE.snapshot();
+        var pool = NC_BRIDGES.deezerPool();
+        var lines = [];
+        lines.push('Engine: ' + engine.label + ' · lanes: ' + (order.join(', ') || 'none'));
+        lines.push('Counters: audio ' + NC_COUNTERS.audio + ' · cache ' + NC_COUNTERS.cacheHit + ' · miss ' + NC_COUNTERS.miss + ' · hostError ' + NC_COUNTERS.hostError + ' · rateLimited ' + NC_COUNTERS.rateLimited);
+        lines.push('Deezer pool: ' + pool.total + ' manifests · ' + pool.blacklisted + ' blacklisted · last good ' + (pool.lastGood ? 'yes' : 'no'));
+        lines.push('Rate: ' + rate.inWindow + ' requests in the last minute · ' + rate.retryAfter + ' Retry-After');
+        return [{
+          type: 'section', title: 'Nalivy Core', subtitle: 'Sources and counters',
+          blocks: lines.map(function (t) { return { type: 'text', text: String(t).slice(0, 900), style: 'caption' }; })
+        }];
+      } catch (ignored) { return null; }
+    });
+  } catch (ignored) {}
   myspoti.provide('audio-source', function (track) {
     if (!track || !track.title) return null;
     var start = Date.now();
@@ -5263,7 +5581,17 @@ var NC_BRIDGES = (function () {
         }
       }
     } catch (ignored) {}
-    return { live: true, detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV', counters: { audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss, laneMiss: NC_COUNTERS.laneMiss, hostError: NC_COUNTERS.hostError, budgetOut: NC_COUNTERS.budgetOut, rescue: NC_COUNTERS.rescue, qualityUpgrade: NC_COUNTERS.qualityUpgrade } };
+    return {
+      live: true,
+      detail: 'Neptune, Deezer, Arcod, Tido, NetEase, JioSaavn, YTM, YTV',
+      counters: {
+        audio: NC_COUNTERS.audio, cacheHit: NC_COUNTERS.cacheHit, miss: NC_COUNTERS.miss, laneMiss: NC_COUNTERS.laneMiss,
+        hostError: NC_COUNTERS.hostError, budgetOut: NC_COUNTERS.budgetOut, rescue: NC_COUNTERS.rescue, qualityUpgrade: NC_COUNTERS.qualityUpgrade,
+        rateLimited: NC_COUNTERS.rateLimited, retryAfter: NC_COUNTERS.retryAfter, lyrics: NC_COUNTERS.lyrics, lyricsHit: NC_COUNTERS.lyricsHit
+      },
+      rate: NC_RATE.snapshot(),
+      deezer: NC_BRIDGES.deezerPool()
+    };
   });
 
   /* ── NC_EVENTS · Smart Queue snapshots and settings changes ──────────────────────── */
