@@ -625,7 +625,7 @@ class ExtensionUnitTest {
             .flatMap { if (it is dev.brahmkshatriya.echo.common.settings.SettingCategory) it.items else listOf(it) }
             .filterIsInstance<dev.brahmkshatriya.echo.common.settings.SettingList>()
             .single { it.key == NalivyNeptuneCoreExtension.KEY_STREAM_EXT }.entryValues
-        assertEquals(listOf("none", NalivyNeptuneCoreExtension.CORE_AUDIO_ID, "metadata", "audio"), choices)
+        assertEquals(listOf("none", NalivyNeptuneCoreExtension.CORE_AUDIO_ID, NalivyNeptuneCoreExtension.BUILTIN_DEEZER_ID, "metadata", "audio"), choices)
         config.putString("stream_extension", "disabled")
         try {
             combine.loadTrack(track(), false)
