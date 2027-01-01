@@ -13,7 +13,7 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.60';
+var NC_VERSION = '1.3.61';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
 var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0, rateLimited: 0, retryAfter: 0, lyrics: 0, lyricsHit: 0 };
 // Start time of the current audio-source call: a prefetched lane search is valid only in that call.
@@ -5471,6 +5471,8 @@ var NC_BRIDGES = (function () {
     NC_CALL_START = start;
     var engine = NC_ENGINES.current();
     var ahead = track.ahead === true;
+    // Combine/Echo quality-first probe: answer only FLAC (HQ lanes), never a lossy stream.
+    var losslessOnly = track._nalivyLosslessOnly === true || track.nc_lossless_only === true;
     NC_DIAG.clear();
     NC_COUNTERS.audio++;
 
@@ -5483,6 +5485,7 @@ var NC_BRIDGES = (function () {
 
     // A refresh (the player refused the previous address) must never get the same URL.
     var cached = track._nalivyRefresh === true ? null : NC_CACHE.get(track, engine.key);
+    if (cached && losslessOnly && String(cached).indexOf('"codec":"flac"') < 0) cached = null;
     if (cached) {
       NC_COUNTERS.cacheHit++;
       NC_DEV_WRITE('[NC-CACHE] hit engine=' + engine.key + ' ahead=' + ahead + ' left_ms=' + cached.expiresInMs);
@@ -5495,6 +5498,7 @@ var NC_BRIDGES = (function () {
     var recentKey = track._nalivyRefresh === true || (ahead && !engine.saveData) ? '' : NC_RECENT.key(track, engine.key);
     if (recentKey) {
       var recent = NC_RECENT.get(recentKey, Date.now());
+      if (recent && losslessOnly && String(recent).indexOf('"codec":"flac"') < 0) recent = undefined;
       if (recent !== undefined) {
         NC_DEV_WRITE('[NC-DEDUP] reuse ' + (recent ? 'hit' : 'miss') + ' engine=' + engine.key + ' ahead=' + ahead);
         NC_DEV_WRITE('[NC-DIAG] engine=' + engine.key + ' ahead=' + ahead + ' result=dedup');
@@ -5522,6 +5526,11 @@ var NC_BRIDGES = (function () {
     } catch (ignored) {}
     // The host order (Echo) is the base; the lane rank still moves the fastest lane in front.
     var order = NC_LANE_RANK.order(hintOrder || engine.order).filter(laneEnabled);
+    // FLAC-only probe: HQ lanes only (also on a lossy engine), no lossy reserve, no rescue.
+    if (losslessOnly) {
+      var hqHint = hintOrder ? hintOrder.filter(function (l) { return NC_ENGINES.isHqLane(l); }) : [];
+      order = NC_LANE_RANK.order(hqHint.length ? hqHint : ['neptune', 'netease-hq', 'deezer-hq', 'arcod-hq', 'stash-hq', 'tido-hq']).filter(laneEnabled).filter(function (l) { return NC_ENGINES.isHqLane(l); });
+    }
     // Ahead calls (Smart Queue) of an HQ-first engine warm HQ lanes only: a speculative lossy
     // answer must not take the place of the FLAC the foreground call can still find.
     // A lossy engine keeps its lossy order for ahead calls too.
