@@ -13,7 +13,7 @@
  * Source code of the full derivative: GPL-3.0. See LICENSE and README.md.
  */
 /* Addon version; tools/build_nalivy_core.py checks it against manifest.json. */
-var NC_VERSION = '1.3.57';
+var NC_VERSION = '1.3.58';
 /* Light counters exposed by the status hook (diagnostics without debug logs). */
 var NC_COUNTERS = { audio: 0, cacheHit: 0, miss: 0, laneMiss: 0, hostError: 0, budgetOut: 0, rescue: 0, qualityUpgrade: 0 };
 // Start time of the current audio-source call: a prefetched lane search is valid only in that call.
@@ -3080,11 +3080,27 @@ var NC_BRIDGES = (function () {
   var TIDO_HQ = { base: 'https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', bases: ['https://tido.tido.tido.rickyaddons.dpdns.org/022d8050a1614bc9900714425968448e', 'https://tido.tido.tido.rickyaddons.dpdns.org/5d40e883b0714686b8b84956027284f2'], provider: 'Tido', tiers: ['HIRES', 'LOSSLESS'], lossy: false };
   var TIDO_LOSSY = { base: 'https://tido.tido.tido.rickyaddons.dpdns.org/823586eec68b4f148cda812546a91f29', bases: ['https://tido.tido.tido.rickyaddons.dpdns.org/823586eec68b4f148cda812546a91f29'], provider: 'Tido', tiers: ['HIGH', 'LOW'], lossy: true };
   var DEEZER_BASES = [
-    'https://deezer.rickyaddons.dpdns.org/u/03ffedd020b7b10bb4425b197106',
+    'https://deezer.rickyaddons.dpdns.org/u/d15926d99d23ea5549a4734bf63a',
+    'https://deezer.rickyaddons.dpdns.org/u/21a89227bf8acb1a204577c681af',
+    'https://deezer.rickyaddons.dpdns.org/u/9124ec4d409eb6cd5521cd264cad',
+    'https://deezer.rickyaddons.dpdns.org/u/85b41ce5751625a5079e09e7c357',
+    'https://deezer.rickyaddons.dpdns.org/u/2a4db3f5416eb61854c433ad4d7a',
+    'https://deezer.rickyaddons.dpdns.org/u/ce6a935138c3ce98a39161ff8766',
+    'https://deezer.rickyaddons.dpdns.org/u/e4170f1835b46667db3211e1d5c2',
+    'https://deezer.rickyaddons.dpdns.org/u/60c4409f8660dd46df63c56e68b4',
+    'https://deezer.rickyaddons.dpdns.org/u/ae46fdbcbe4c408597432be9b96d',
+    'https://deezer.rickyaddons.dpdns.org/u/3f7ed5c703e42688dcf6711e24de',
+    'https://deezer.rickyaddons.dpdns.org/u/c3ad1dc882cb095d4f9f7c49e97b',
     'https://deezer.rickyaddons.dpdns.org/u/3a3c6f479164ce7c9c53a8db3c72',
-    'https://deezer.rickyaddons.dpdns.org/u/d4fe4ff26e9a09b6c070e0119c9c',
+    'https://deezer.rickyaddons.dpdns.org/u/23dda475ada4a013797f454a854e',
+    'https://deezer.rickyaddons.dpdns.org/u/03ffedd020b7b10bb4425b197106',
+    'https://deezer.rickyaddons.dpdns.org/u/c762707778b9a678e905883736aa',
+    'https://deezer.rickyaddons.dpdns.org/u/a65a58792b6f597fe1f3183ac107',
     'https://deezer.rickyaddons.dpdns.org/u/fadf1b9b502c9218fb03ec1646ae',
-    'https://deezer.rickyaddons.dpdns.org/u/d15926d99d23ea5549a4734bf63a'
+    'https://deezer.rickyaddons.dpdns.org/u/3c48e2a6ca8c7dde5ee1cdd9e5d8',
+    'https://deezer.rickyaddons.dpdns.org/u/f639a483e56a5a70082c5dfa0d8a',
+    'https://deezer.rickyaddons.dpdns.org/u/d4fe4ff26e9a09b6c070e0119c9c',
+    'https://deezer.rickyaddons.dpdns.org/u/a180c41655dcb7cba1f310580e6d'
   ];
   var DEEZER_HQ = { bases: DEEZER_BASES, provider: 'Deezer', tiers: ['flac'], lossy: false };
   var DEEZER_LOSSY = { bases: DEEZER_BASES, provider: 'Deezer', tiers: ['320', '128'], lossy: true };
