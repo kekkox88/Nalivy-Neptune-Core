@@ -151,6 +151,16 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         const val KEY_FIRST_AVAILABLE = "first_available"
         const val KEY_PREFER_LOSSLESS = "prefer_lossless"
         const val KEY_DIAGNOSTICS = "combine_diagnostics"
+        // Persistent independent login sessions: Spotify cookie and Deezer credentials.
+        private const val SESSION_SPOTIFY_COOKIE = "nc_session_spotify_cookie"
+        private const val SESSION_SPOTIFY_USER_ID = "nc_session_spotify_user_id"
+        private const val SESSION_DEEZER_ARL = "nc_session_deezer_arl"
+        private const val SESSION_DEEZER_SID = "nc_session_deezer_sid"
+        private const val SESSION_DEEZER_TOKEN = "nc_session_deezer_token"
+        private const val SESSION_DEEZER_USER_ID = "nc_session_deezer_user_id"
+        private const val SESSION_DEEZER_LICENSE_TOKEN = "nc_session_deezer_license_token"
+        private const val SESSION_DEEZER_EMAIL = "nc_session_deezer_email"
+        private const val SESSION_DEEZER_PASS = "nc_session_deezer_pass"
         // Timing rules, one place to tune them.
         // Normal search: 6 s. Deferred provider (manual switch): 12 s.
         private const val SEARCH_TIMEOUT_MS = 6000L
@@ -359,6 +369,7 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         this.settings = settings
         runCatching { spotifyProvider.setSettings(settings) }
         runCatching { deezerProvider.setSettings(settings) }
+        runCatching { restoreIndependentSessions() }
     }
 
     protected open val spotifyFilesDir: File? = null
@@ -444,8 +455,21 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
     override fun setLoginUser(user: User?) {
         if (user == null) {
             when (lastLoginProvider) {
-                "deezer" -> deezerProvider.setLoginUser(null)
-                "spotify" -> spotifyProvider.setLoginUser(null)
+                "deezer" -> {
+                    deezerProvider.setLoginUser(null)
+                    clearDeezerSession()
+                }
+                "spotify" -> {
+                    spotifyProvider.setLoginUser(null)
+                    clearSpotifySession()
+                }
+                else -> {
+                    // If no provider is tracked, clear both persisted sessions.
+                    spotifyProvider.setLoginUser(null)
+                    deezerProvider.setLoginUser(null)
+                    clearSpotifySession()
+                    clearDeezerSession()
+                }
             }
             return
         }
@@ -453,14 +477,89 @@ open class NalivyNeptuneCoreExtension : ExtensionClient, MusicExtensionsProvider
         if (isSpotifyUser) {
             lastLoginProvider = "spotify"
             spotifyProvider.setLoginUser(user)
+            persistSpotifySession(user.extras["cookie"], user.id)
         } else {
             lastLoginProvider = "deezer"
             deezerProvider.setLoginUser(user)
+            persistDeezerSession(user.extras)
         }
     }
 
-    override suspend fun getCurrentUser(): User? =
+    private fun persistSpotifySession(cookie: String?, userId: String?) {
+        runCatching { settings.putString(SESSION_SPOTIFY_COOKIE, cookie?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_SPOTIFY_USER_ID, userId?.takeIf { it.isNotBlank() }) }
+    }
+
+    private fun clearSpotifySession() {
+        runCatching { settings.putString(SESSION_SPOTIFY_COOKIE, null) }
+        runCatching { settings.putString(SESSION_SPOTIFY_USER_ID, null) }
+    }
+
+    private fun persistDeezerSession(extras: Map<String, String>) {
+        runCatching { settings.putString(SESSION_DEEZER_ARL, extras["arl"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_SID, extras["sid"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_TOKEN, extras["token"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_USER_ID, extras["user_id"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_LICENSE_TOKEN, extras["license_token"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_EMAIL, extras["email"]?.takeIf { it.isNotBlank() }) }
+        runCatching { settings.putString(SESSION_DEEZER_PASS, extras["pass"]?.takeIf { it.isNotBlank() }) }
+    }
+
+    private fun clearDeezerSession() {
+        runCatching { settings.putString(SESSION_DEEZER_ARL, null) }
+        runCatching { settings.putString(SESSION_DEEZER_SID, null) }
+        runCatching { settings.putString(SESSION_DEEZER_TOKEN, null) }
+        runCatching { settings.putString(SESSION_DEEZER_USER_ID, null) }
+        runCatching { settings.putString(SESSION_DEEZER_LICENSE_TOKEN, null) }
+        runCatching { settings.putString(SESSION_DEEZER_EMAIL, null) }
+        runCatching { settings.putString(SESSION_DEEZER_PASS, null) }
+    }
+
+    private fun restoreIndependentSessions() {
+        // Restore Spotify session even when Deezer is the last logged-in host user.
+        val spotifyCookie = runCatching { settings.getString(SESSION_SPOTIFY_COOKIE) }.getOrNull().orEmpty()
+        if (spotifyCookie.isNotBlank()) {
+            val spotifyUserId = runCatching { settings.getString(SESSION_SPOTIFY_USER_ID) }.getOrNull().orEmpty()
+            if (spotifyProvider.api.cookie.isNullOrBlank()) {
+                spotifyProvider.setLoginUser(
+                    User(
+                        id = spotifyUserId.ifBlank { "spotify:user" },
+                        name = "",
+                        extras = mapOf("cookie" to spotifyCookie)
+                    )
+                )
+            }
+        }
+        // Restore Deezer session even when Spotify is the last logged-in host user.
+        val deezerArl = runCatching { settings.getString(SESSION_DEEZER_ARL) }.getOrNull().orEmpty()
+        val deezerSid = runCatching { settings.getString(SESSION_DEEZER_SID) }.getOrNull().orEmpty()
+        val deezerToken = runCatching { settings.getString(SESSION_DEEZER_TOKEN) }.getOrNull().orEmpty()
+        val deezerUserId = runCatching { settings.getString(SESSION_DEEZER_USER_ID) }.getOrNull().orEmpty()
+        val deezerLicenseToken = runCatching { settings.getString(SESSION_DEEZER_LICENSE_TOKEN) }.getOrNull().orEmpty()
+        val deezerEmail = runCatching { settings.getString(SESSION_DEEZER_EMAIL) }.getOrNull().orEmpty()
+        val deezerPass = runCatching { settings.getString(SESSION_DEEZER_PASS) }.getOrNull().orEmpty()
+        if (deezerArl.isNotBlank() || deezerEmail.isNotBlank() || deezerPass.isNotBlank()) {
+            deezerProvider.setLoginUser(
+                User(
+                    id = deezerUserId.ifBlank { "deezer:user" },
+                    name = "",
+                    extras = mapOf(
+                        "arl" to deezerArl,
+                        "sid" to deezerSid,
+                        "token" to deezerToken,
+                        "user_id" to deezerUserId,
+                        "license_token" to deezerLicenseToken,
+                        "email" to deezerEmail,
+                        "pass" to deezerPass
+                    )
+                )
+            )
+        }
+    }
+
+    override suspend fun getCurrentUser(): User? = runCatching {
         if (isDeezerMetadataSelected()) deezerProvider.getCurrentUser() else spotifyProvider.getCurrentUser()
+    }.getOrNull()
 
     override val forms: List<LoginClient.Form>
         get() = if (isDeezerLoginSelected()) deezerProvider.forms else emptyList()
